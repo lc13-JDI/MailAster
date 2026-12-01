@@ -9,10 +9,10 @@ import "../../src/tools/actions.js";
 let logDir: string;
 beforeEach(() => {
   logDir = mkdtempSync(join(tmpdir(), "mbx-actions-"));
-  process.env.MAILBOX_MCP_LOG_DIR = logDir;
+  process.env.MAILASTER_LOG_DIR = logDir;
 });
 afterEach(() => {
-  delete process.env.MAILBOX_MCP_LOG_DIR;
+  delete process.env.MAILASTER_LOG_DIR;
   rmSync(logDir, { recursive: true, force: true });
 });
 

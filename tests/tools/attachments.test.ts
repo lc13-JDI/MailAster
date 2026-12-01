@@ -17,7 +17,7 @@ describe("attachment tools", () => {
   });
 
   it("download_attachment saves to safe directory", async () => {
-    const result = await handleToolCall("download_attachment", { account: "personal", message_id: "msg-1", attachment_id: "att-1", save_to: "/tmp/mailbox-mcp-test" }, ctx);
+    const result = await handleToolCall("download_attachment", { account: "personal", message_id: "msg-1", attachment_id: "att-1", save_to: "/tmp/mailaster-test" }, ctx);
     expect(result.content[0].text).toContain("invoice.pdf");
   });
 

@@ -35,7 +35,7 @@ describe("write tools", () => {
 
   beforeEach(() => {
     logDir = mkdtempSync(join(tmpdir(), "mbx-write-"));
-    process.env.MAILBOX_MCP_LOG_DIR = logDir;
+    process.env.MAILASTER_LOG_DIR = logDir;
     clearSendLimit("personal");
     config = { provider: "gmail", email: "me@example.com" };
     mockProvider = createMockProvider();
@@ -46,7 +46,7 @@ describe("write tools", () => {
   });
 
   afterEach(() => {
-    delete process.env.MAILBOX_MCP_LOG_DIR;
+    delete process.env.MAILASTER_LOG_DIR;
     rmSync(logDir, { recursive: true, force: true });
   });
 

@@ -9,7 +9,7 @@ describe("AccountManager", () => {
   let manager: AccountManager;
 
   beforeEach(() => {
-    tempDir = mkdtempSync(join(tmpdir(), "mailbox-mcp-test-"));
+    tempDir = mkdtempSync(join(tmpdir(), "mailaster-test-"));
     manager = new AccountManager(tempDir);
   });
 
@@ -155,12 +155,12 @@ describe("AccountManager", () => {
     expect(() => new AccountManager(tempDir)).toThrow(/account "x"/);
   });
 
-  it("honours MAILBOX_MCP_CONFIG_DIR when no directory is given", () => {
-    process.env.MAILBOX_MCP_CONFIG_DIR = tempDir;
+  it("honours MAILASTER_CONFIG_DIR when no directory is given", () => {
+    process.env.MAILASTER_CONFIG_DIR = tempDir;
     try {
       expect(new AccountManager().getConfigDir()).toBe(tempDir);
     } finally {
-      delete process.env.MAILBOX_MCP_CONFIG_DIR;
+      delete process.env.MAILASTER_CONFIG_DIR;
     }
   });
   it("leaves no account in memory when saving accounts.json fails", () => {

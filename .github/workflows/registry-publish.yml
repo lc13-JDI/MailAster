@@ -5,6 +5,7 @@ on:
 
 jobs:
   publish:
+    if: vars.MAILASTER_RELEASE_ENABLED == 'true'
     runs-on: ubuntu-latest
     permissions:
       id-token: write

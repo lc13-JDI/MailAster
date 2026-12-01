@@ -12,7 +12,7 @@ export interface AccountGuards {
   draftsOnly?: boolean;
   allowedRecipients?: string[];
   dailySendLimit?: number;
-  /** "external": sends are queued to disk and only leave after `mailbox-mcp approve <id>` in a terminal. */
+  /** "external": sends are queued to disk and only leave after `mailaster approve <id>` in a terminal. */
   approval?: "external";
   /** What happens to sends once this session has read mail from a sender the account never wrote to. */
   untrustedReadLock?: "approval" | "refuse";
@@ -100,7 +100,7 @@ export class AccountManager {
   private data: AccountsFile;
 
   constructor(configDir?: string) {
-    this.configDir = configDir ?? process.env.MAILBOX_MCP_CONFIG_DIR ?? join(homedir(), ".mailbox-mcp");
+    this.configDir = configDir ?? process.env.MAILASTER_CONFIG_DIR ?? join(homedir(), ".mailaster");
     this.configPath = join(this.configDir, "accounts.json");
     ensureDir(this.configDir);
     this.data = this.load();

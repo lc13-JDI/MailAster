@@ -71,7 +71,7 @@ export function loadAttachmentFromPath(path: string): Attachment {
   }
   const resolved = realpathSync.native(path);
   if (isInsideProtectedDir(resolved)) {
-    throw new Error(`Attachment "${path}" is inside the mailbox-mcp config or log directory, which holds credentials and safety state. Refusing to attach it.`);
+    throw new Error(`Attachment "${path}" is inside the mailaster config or log directory, which holds credentials and safety state. Refusing to attach it.`);
   }
   const stats = statSync(resolved);
   if (!stats.isFile()) {

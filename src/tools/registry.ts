@@ -80,7 +80,7 @@ export function registerTool(
   tools.push({ definition: { ...definition, annotations }, handler, requiredCapability });
 }
 
-// Tool groups selectable via MAILBOX_MCP_TOOLS (comma-separated group names).
+// Tool groups selectable via MAILASTER_TOOLS (comma-separated group names).
 // Unset or empty means every group is exposed. "core" covers the everyday
 // search/read/send/draft flow — in real usage it accounts for the vast
 // majority of calls, and trimming to it cuts the schema payload roughly in half.
@@ -103,7 +103,7 @@ export const TOOL_GROUPS: Record<string, string> = {
 };
 
 function enabledGroups(): Set<string> | null {
-  const raw = process.env.MAILBOX_MCP_TOOLS?.trim();
+  const raw = process.env.MAILASTER_TOOLS?.trim();
   if (!raw) return null;
   return new Set(raw.split(",").map((g) => g.trim().toLowerCase()).filter(Boolean));
 }
@@ -114,8 +114,8 @@ function isToolEnabled(name: string): boolean {
   return groups.has(TOOL_GROUPS[name] ?? "core");
 }
 
-// Per-instance tool profile, selected with MAILBOX_MCP_PROFILE. Composes with
-// MAILBOX_MCP_TOOLS: a tool is exposed only when both allow it. "read" is
+// Per-instance tool profile, selected with MAILASTER_PROFILE. Composes with
+// MAILASTER_TOOLS: a tool is exposed only when both allow it. "read" is
 // exactly the tools annotated readOnlyHint; "draft" is everything except the
 // tools below, which can make mail leave the account, change what future
 // mail says to a third party, or change which accounts the server holds (a
@@ -129,10 +129,10 @@ export const DRAFT_PROFILE_EXCLUDED = new Set([
 ]);
 
 export function activeProfile(): ToolProfile {
-  const raw = (process.env.MAILBOX_MCP_PROFILE ?? "").trim().toLowerCase();
+  const raw = (process.env.MAILASTER_PROFILE ?? "").trim().toLowerCase();
   if (raw === "" || raw === "full") return "full";
   if (raw === "draft" || raw === "read") return raw;
-  throw new Error(`MAILBOX_MCP_PROFILE must be "full", "draft" or "read" (got "${process.env.MAILBOX_MCP_PROFILE}").`);
+  throw new Error(`MAILASTER_PROFILE must be "full", "draft" or "read" (got "${process.env.MAILASTER_PROFILE}").`);
 }
 
 function isAllowedByProfile(name: string, profile: ToolProfile): boolean {
@@ -144,7 +144,7 @@ function isAllowedByProfile(name: string, profile: ToolProfile): boolean {
 function profileRefusal(name: string, profile: ToolProfile): ToolResult {
   const why = profile === "read" ? "exposes read-only tools only" : "hides every tool that can make mail leave the account or change which accounts it holds";
   return {
-    content: [{ type: "text", text: `Tool "${name}" is not available: this server runs with MAILBOX_MCP_PROFILE="${profile}", which ${why}. The profile is set in the server's environment and cannot be changed from here.` }],
+    content: [{ type: "text", text: `Tool "${name}" is not available: this server runs with MAILASTER_PROFILE="${profile}", which ${why}. The profile is set in the server's environment and cannot be changed from here.` }],
     isError: true,
   };
 }
@@ -189,7 +189,7 @@ export async function handleToolCall(
     return {
       content: [{
         type: "text",
-        text: `Tool "${name}" is disabled: its group "${TOOL_GROUPS[name]}" is not in MAILBOX_MCP_TOOLS (currently "${process.env.MAILBOX_MCP_TOOLS}").`,
+        text: `Tool "${name}" is disabled: its group "${TOOL_GROUPS[name]}" is not in MAILASTER_TOOLS (currently "${process.env.MAILASTER_TOOLS}").`,
       }],
       isError: true,
     };

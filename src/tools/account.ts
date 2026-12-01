@@ -9,8 +9,8 @@ function envCredentials(
   prefix: "IMAP" | "JMAP",
   targets: Array<[envVar: string, value: string | undefined]>
 ): { username?: string; password?: string; refusal?: string } {
-  const username = process.env[`MAILBOX_MCP_${prefix}_USERNAME`];
-  const password = process.env[`MAILBOX_MCP_${prefix}_PASSWORD`];
+  const username = process.env[`MAILASTER_${prefix}_USERNAME`];
+  const password = process.env[`MAILASTER_${prefix}_PASSWORD`];
   if (!username && !password) return {};
   const names = [...new Set(targets.map(([v]) => v))];
   for (const [envVar, value] of targets) {
@@ -53,7 +53,7 @@ registerTool(
 registerTool(
   {
     name: "authenticate",
-    description: "Add a new email account. Refuses an alias that already exists (edit accounts.json or use reauth). For Gmail: opens a browser for OAuth. For IMAP/JMAP: stores encrypted credentials. Sensitive fields (username, password) can also come from MAILBOX_MCP_IMAP_USERNAME/PASSWORD or MAILBOX_MCP_JMAP_USERNAME/PASSWORD, which are only used for the hosts pinned in MAILBOX_MCP_IMAP_HOST and MAILBOX_MCP_IMAP_SMTP_HOST, or MAILBOX_MCP_JMAP_HOST.",
+    description: "Add a new email account. Refuses an alias that already exists (edit accounts.json or use reauth). For Gmail: opens a browser for OAuth. For IMAP/JMAP: stores encrypted credentials. Sensitive fields (username, password) can also come from MAILASTER_IMAP_USERNAME/PASSWORD or MAILASTER_JMAP_USERNAME/PASSWORD, which are only used for the hosts pinned in MAILASTER_IMAP_HOST and MAILASTER_IMAP_SMTP_HOST, or MAILASTER_JMAP_HOST.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -71,7 +71,7 @@ registerTool(
         drafts_only: { type: "boolean", description: "Send tools create drafts instead of sending. Can only be turned off by editing accounts.json." },
         allowed_recipients: { type: "array", items: { type: "string" }, description: "Recipient allowlist: exact addresses and/or @domain patterns. Sends to anyone else are refused. Can only be changed by editing accounts.json." },
         daily_send_limit: { type: "number", description: "Maximum messages this account may send per rolling 24 hours (default 100)." },
-        approval: { type: "string", enum: ["external"], description: "Hold every send in a queue on disk; nothing leaves until the user runs `mailbox-mcp approve <id>` in a terminal. Can only be turned off by editing accounts.json." },
+        approval: { type: "string", enum: ["external"], description: "Hold every send in a queue on disk; nothing leaves until the user runs `mailaster approve <id>` in a terminal. Can only be turned off by editing accounts.json." },
         untrusted_read_lock: { type: "string", enum: ["approval", "refuse"], description: "Once this session has shown mail from an address the account never wrote to, route sends through the approval queue or refuse them until the server restarts. Can only be turned off by editing accounts.json." },
       },
       required: ["alias", "provider", "email"],
@@ -114,19 +114,19 @@ registerTool(
       let username = args.username as string;
       let password = args.password as string;
       if (!username || !password) {
-        const env = envCredentials("IMAP", [["MAILBOX_MCP_IMAP_HOST", host], ["MAILBOX_MCP_IMAP_SMTP_HOST", smtpHost]]);
+        const env = envCredentials("IMAP", [["MAILASTER_IMAP_HOST", host], ["MAILASTER_IMAP_SMTP_HOST", smtpHost]]);
         if (env.refusal) return { content: [{ type: "text", text: env.refusal }], isError: true };
         username ||= env.username as string;
         password ||= env.password as string;
       }
-      const passphrase = process.env.MAILBOX_MCP_PASSPHRASE ?? "";
+      const passphrase = process.env.MAILASTER_PASSPHRASE ?? "";
 
       if (!host || !smtpHost || !username || !password) {
         return { content: [{ type: "text", text: "IMAP accounts require: host, smtpHost, username, and password" }], isError: true };
       }
 
       if (!passphrase) {
-        return { content: [{ type: "text", text: "IMAP accounts require a passphrase for credential encryption. Set MAILBOX_MCP_PASSPHRASE in the server environment." }], isError: true };
+        return { content: [{ type: "text", text: "IMAP accounts require a passphrase for credential encryption. Set MAILASTER_PASSPHRASE in the server environment." }], isError: true };
       }
 
       ctx.accountManager.addAccount(alias, { provider: "imap", email, host, port, smtpHost, smtpPort, ...guards });
@@ -145,19 +145,19 @@ registerTool(
         if (sessionUrl) {
           try { sessionHost = new URL(sessionUrl).hostname; } catch { sessionHost = undefined; }
         }
-        const env = envCredentials("JMAP", [["MAILBOX_MCP_JMAP_HOST", host], ["MAILBOX_MCP_JMAP_HOST", sessionHost]]);
+        const env = envCredentials("JMAP", [["MAILASTER_JMAP_HOST", host], ["MAILASTER_JMAP_HOST", sessionHost]]);
         if (env.refusal) return { content: [{ type: "text", text: env.refusal }], isError: true };
         username ||= env.username as string;
         password ||= env.password as string;
       }
-      const passphrase = process.env.MAILBOX_MCP_PASSPHRASE ?? "";
+      const passphrase = process.env.MAILASTER_PASSPHRASE ?? "";
 
       if (!host || !username || !password) {
         return { content: [{ type: "text", text: "JMAP accounts require: host, username, and password" }], isError: true };
       }
 
       if (!passphrase) {
-        return { content: [{ type: "text", text: "JMAP accounts require a passphrase for credential encryption. Set MAILBOX_MCP_PASSPHRASE in the server environment." }], isError: true };
+        return { content: [{ type: "text", text: "JMAP accounts require a passphrase for credential encryption. Set MAILASTER_PASSPHRASE in the server environment." }], isError: true };
       }
 
       // Validate sessionUrl early: must be HTTPS and not target private networks

@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 const LOG_MAX_BYTES = 50 * 1024 * 1024; // 50MB — large because IDs are bulky.
 
 function logDir(): string {
-  return process.env.MAILBOX_MCP_LOG_DIR || join(homedir(), ".mailbox-mcp");
+  return process.env.MAILASTER_LOG_DIR || join(homedir(), ".mailaster");
 }
 function logPath(): string {
   return join(logDir(), "transactions.jsonl");

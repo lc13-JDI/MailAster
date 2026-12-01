@@ -41,8 +41,8 @@ function run(argv: string[], overrides: { terminal?: Terminal; now?: number } = 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "mbx-cli-"));
   attDir = mkdtempSync(join(tmpdir(), "mbx-cli-att-"));
-  process.env.MAILBOX_MCP_CONFIG_DIR = dir;
-  process.env.MAILBOX_MCP_LOG_DIR = dir;
+  process.env.MAILASTER_CONFIG_DIR = dir;
+  process.env.MAILASTER_LOG_DIR = dir;
   configure();
   output = [];
   provider = {
@@ -59,8 +59,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  delete process.env.MAILBOX_MCP_CONFIG_DIR;
-  delete process.env.MAILBOX_MCP_LOG_DIR;
+  delete process.env.MAILASTER_CONFIG_DIR;
+  delete process.env.MAILASTER_LOG_DIR;
   rmSync(dir, { recursive: true, force: true });
   rmSync(attDir, { recursive: true, force: true });
 });
@@ -68,7 +68,7 @@ afterEach(() => {
 const sent = () => vi.mocked(provider.sendMessage).mock.calls.length + vi.mocked(provider.replyToMessage).mock.calls.length
   + vi.mocked(provider.forwardMessage).mock.calls.length + vi.mocked(provider.sendDraft).mock.calls.length;
 
-describe("mailbox-mcp approve", () => {
+describe("mailaster approve", () => {
   it("refuses when no terminal can be opened, and sends nothing", async () => {
     const spec = queueSend(base);
     openTerminal.mockImplementation(() => { throw new Error("approve needs an interactive terminal and /dev/tty could not be opened (ENXIO). Run it yourself in a terminal; it is deliberately impossible from a non-interactive shell."); });
@@ -224,7 +224,7 @@ describe("mailbox-mcp approve", () => {
     const secret = join(dir, "accounts.json");
     const spec = queueSend({ ...base, attachments: [{ path: secret, name: "accounts.json", size: 10 }] });
     expect(await run(["approve", spec.id])).toBe(1);
-    expect(printed()).toMatch(/inside the mailbox-mcp config or log directory/);
+    expect(printed()).toMatch(/inside the mailaster config or log directory/);
     expect(sent()).toBe(0);
     expect(terminal.readLine).not.toHaveBeenCalled();
   });
@@ -282,7 +282,7 @@ describe("mailbox-mcp approve", () => {
   });
 });
 
-describe("mailbox-mcp pending / show / reject", () => {
+describe("mailaster pending / show / reject", () => {
   it("pending lists id, account, from, recipients, subject, created and attachment names", async () => {
     const spec = queueSend({ ...base, bcc: ["hidden@example.net"], attachments: [{ path: "/tmp/x/report.pdf", name: "report.pdf", size: 10 }] });
     expect(await run(["pending"])).toBe(0);
@@ -316,7 +316,7 @@ describe("mailbox-mcp pending / show / reject", () => {
   it("rejects unknown commands and missing ids with usage", async () => {
     expect(await run(["bogus"])).toBe(2);
     expect(printed()).toMatch(/Unknown command "bogus"/);
-    expect(printed()).toMatch(/mailbox-mcp approve <id>/);
+    expect(printed()).toMatch(/mailaster approve <id>/);
     output = [];
     expect(await run(["approve"])).toBe(2);
     expect(printed()).toMatch(/approve needs a pending id/);
@@ -329,7 +329,7 @@ describe("mailbox-mcp pending / show / reject", () => {
 });
 
 describe("the queue only ever lives in the config directory", () => {
-  it("uses MAILBOX_MCP_CONFIG_DIR, the same directory AccountManager reads", () => {
+  it("uses MAILASTER_CONFIG_DIR, the same directory AccountManager reads", () => {
     expect(pendingDir()).toBe(join(new AccountManager().getConfigDir(), "pending"));
   });
 

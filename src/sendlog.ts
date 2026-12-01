@@ -11,7 +11,7 @@ const LOG_MAX_BYTES = 10 * 1024 * 1024;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function logDir(): string {
-  return process.env.MAILBOX_MCP_LOG_DIR || join(homedir(), ".mailbox-mcp");
+  return process.env.MAILASTER_LOG_DIR || join(homedir(), ".mailaster");
 }
 function logPath(): string {
   return join(logDir(), "sends.jsonl");

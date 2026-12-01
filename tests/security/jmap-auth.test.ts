@@ -11,7 +11,7 @@ describe("JMAP credential encryption", () => {
   let tempDir: string;
 
   beforeEach(() => {
-    tempDir = mkdtempSync(join(tmpdir(), "mailbox-mcp-jmap-test-"));
+    tempDir = mkdtempSync(join(tmpdir(), "mailaster-jmap-test-"));
     ensureDir(join(tempDir, "accounts", "fastmail"));
   });
 

@@ -45,8 +45,8 @@ describe("approval: external", () => {
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "mbx-approval-"));
-    process.env.MAILBOX_MCP_LOG_DIR = dir;
-    process.env.MAILBOX_MCP_CONFIG_DIR = dir;
+    process.env.MAILASTER_LOG_DIR = dir;
+    process.env.MAILASTER_CONFIG_DIR = dir;
     clearSendLimit("personal");
     config = { provider: "gmail", email: "me@example.com", approval: "external" };
     provider = createMockProvider();
@@ -57,8 +57,8 @@ describe("approval: external", () => {
   });
 
   afterEach(() => {
-    delete process.env.MAILBOX_MCP_LOG_DIR;
-    delete process.env.MAILBOX_MCP_CONFIG_DIR;
+    delete process.env.MAILASTER_LOG_DIR;
+    delete process.env.MAILASTER_CONFIG_DIR;
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -66,7 +66,7 @@ describe("approval: external", () => {
     writeFileSync(join(dir, "accounts.json"), "{}");
     const result = await handleToolCall("send_email", { account: "personal", to: ["a@example.net"], subject: "s", body: "b", attachments: [join(dir, "accounts.json")] }, ctx);
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toMatch(/inside the mailbox-mcp config or log directory/);
+    expect(result.content[0].text).toMatch(/inside the mailaster config or log directory/);
     expect(listPending()).toEqual([]);
   });
 
@@ -86,7 +86,7 @@ describe("approval: external", () => {
     expect(queue).toHaveLength(1);
     const spec = queue[0];
     expect(result.content[0].text).toContain(`Pending id: ${spec.id}`);
-    expect(result.content[0].text).toContain(`mailbox-mcp approve ${spec.id}`);
+    expect(result.content[0].text).toContain(`mailaster approve ${spec.id}`);
     expect(result.content[0].text).toMatch(/nothing was sent/);
     expect(spec).toMatchObject({
       account: "personal", tool: "send_email", reason: "approval", action: { kind: "send" },

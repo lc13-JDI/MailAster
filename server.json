@@ -1,29 +1,20 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.jgalea/mailbox-mcp",
-  "description": "Multi-account email MCP server for Gmail, IMAP, and JMAP: search, send, drafts, labels.",
+  "name": "io.github.lc13-jdi/mailaster",
+  "description": "MailAster local email connector for AI agents",
   "repository": {
-    "url": "https://github.com/jgalea/mailbox-mcp",
+    "url": "https://github.com/lc13-JDI/MailAster",
     "source": "github"
   },
-  "version": "0.13.1",
+  "version": "0.1.0-dev.0",
   "packages": [
     {
       "registryType": "npm",
-      "identifier": "mailbox-mcp",
-      "version": "0.13.1",
+      "identifier": "mailaster",
+      "version": "0.1.0-dev.0",
       "transport": {
         "type": "stdio"
-      },
-      "environmentVariables": [
-        {
-          "name": "MAILBOX_MCP_PASSPHRASE",
-          "description": "Passphrase used to encrypt IMAP/JMAP credentials at rest. Required for IMAP and JMAP accounts.",
-          "format": "string",
-          "isSecret": true,
-          "isRequired": false
-        }
-      ]
+      }
     }
   ]
 }

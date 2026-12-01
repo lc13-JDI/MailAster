@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 // Point the transaction log at a per-test-run temp dir so we never touch
-// the real ~/.mailbox-mcp/transactions.jsonl.
-const TX_TMP = mkdtempSync(join(tmpdir(), "mailbox-mcp-test-"));
-process.env.MAILBOX_MCP_LOG_DIR = TX_TMP;
+// the real ~/.mailaster/transactions.jsonl.
+const TX_TMP = mkdtempSync(join(tmpdir(), "mailaster-test-"));
+process.env.MAILASTER_LOG_DIR = TX_TMP;
 
 import "../../src/tools/manage.js";
 
@@ -211,7 +211,7 @@ describe("sanitizeErrorMessage", () => {
   it("strips absolute file paths from error messages", () => {
     // Assembled at runtime so this file never carries a literal home path for secret scanners to flag.
     const homeDir = ["", "home", "user"].join("/");
-    const msg = `ENOENT: no such file or directory, open '${homeDir}/.mailbox-mcp/accounts/foo/token.json'`;
+    const msg = `ENOENT: no such file or directory, open '${homeDir}/.mailaster/accounts/foo/token.json'`;
     const result = sanitizeErrorMessage(msg, redactTokens);
     expect(result).not.toContain(`${homeDir}/`);
     expect(result).toContain("[path]/");

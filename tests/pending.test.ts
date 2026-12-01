@@ -8,11 +8,11 @@ let configDir: string;
 
 beforeEach(() => {
   configDir = mkdtempSync(join(tmpdir(), "mbx-pending-"));
-  process.env.MAILBOX_MCP_CONFIG_DIR = configDir;
+  process.env.MAILASTER_CONFIG_DIR = configDir;
 });
 
 afterEach(() => {
-  delete process.env.MAILBOX_MCP_CONFIG_DIR;
+  delete process.env.MAILASTER_CONFIG_DIR;
   rmSync(configDir, { recursive: true, force: true });
 });
 

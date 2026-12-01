@@ -2,7 +2,7 @@ import { resolve, dirname, join, basename, sep } from "node:path";
 import { closeSync, constants, existsSync, fchmodSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, realpathSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 
-export const DEFAULT_DOWNLOAD_DIR = join(homedir(), "Downloads", "mailbox-mcp");
+export const DEFAULT_DOWNLOAD_DIR = join(homedir(), "Downloads", "mailaster");
 
 export const ALLOWED_BASE_DIRS = [
   DEFAULT_DOWNLOAD_DIR,
@@ -65,8 +65,8 @@ export function pathIsInside(target: string, base: string): boolean {
 // allowlist says: a downloaded attachment named accounts.json or sends.jsonl
 // would otherwise rewrite the guards.
 export function protectedDirs(): string[] {
-  const home = join(homedir(), ".mailbox-mcp");
-  return [process.env.MAILBOX_MCP_CONFIG_DIR || home, process.env.MAILBOX_MCP_LOG_DIR || home];
+  const home = join(homedir(), ".mailaster");
+  return [process.env.MAILASTER_CONFIG_DIR || home, process.env.MAILASTER_LOG_DIR || home];
 }
 
 export function isInsideProtectedDir(path: string): boolean {
@@ -77,7 +77,7 @@ export function isInsideProtectedDir(path: string): boolean {
 export function validateSavePath(dir: string): string {
   const resolved = canonicalize(dir);
   if (isInsideProtectedDir(resolved)) {
-    throw new Error(`Save directory "${dir}" is inside the mailbox-mcp config or log directory, which holds credentials and safety state. Refusing to write there.`);
+    throw new Error(`Save directory "${dir}" is inside the mailaster config or log directory, which holds credentials and safety state. Refusing to write there.`);
   }
   if (!ALLOWED_BASE_DIRS.some((base) => pathIsInside(resolved, base))) {
     throw new Error(
@@ -160,7 +160,7 @@ export function saveFile(
   const finalDir = validateSavePath(dir);
   const filePath = join(finalDir, name);
   if (isInsideProtectedDir(filePath)) {
-    throw new Error(`Refusing to write ${filePath}: inside the mailbox-mcp config or log directory.`);
+    throw new Error(`Refusing to write ${filePath}: inside the mailaster config or log directory.`);
   }
   try {
     if (lstatSync(filePath).isSymbolicLink()) throw new Error(`Refusing to write through the symlink at ${filePath}.`);

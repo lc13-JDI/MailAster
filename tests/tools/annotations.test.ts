@@ -24,7 +24,7 @@ const WRITE_TOOLS = [
 
 describe("tool annotations", () => {
   it("every registered tool carries all four hints", () => {
-    delete process.env.MAILBOX_MCP_TOOLS;
+    delete process.env.MAILASTER_TOOLS;
     const defs = getAllToolDefinitions();
     expect(defs.length).toBe(49);
     for (const def of defs) {

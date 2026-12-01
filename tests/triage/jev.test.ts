@@ -77,10 +77,10 @@ describe("triageMessages", () => {
 
 describe("inbox_summary triage", () => {
   let ctx: ToolContext;
-  const saved = { ns: process.env.MAILBOX_MCP_TYPESAFE_API_KEY, generic: process.env.TYPESAFE_API_KEY };
+  const saved = { ns: process.env.MAILASTER_TYPESAFE_API_KEY, generic: process.env.TYPESAFE_API_KEY };
 
   beforeEach(() => {
-    delete process.env.MAILBOX_MCP_TYPESAFE_API_KEY;
+    delete process.env.MAILASTER_TYPESAFE_API_KEY;
     delete process.env.TYPESAFE_API_KEY;
     const provider = {
       type: "gmail",
@@ -91,7 +91,7 @@ describe("inbox_summary triage", () => {
   });
 
   afterEach(() => {
-    for (const [name, value] of [["MAILBOX_MCP_TYPESAFE_API_KEY", saved.ns], ["TYPESAFE_API_KEY", saved.generic]] as const) {
+    for (const [name, value] of [["MAILASTER_TYPESAFE_API_KEY", saved.ns], ["TYPESAFE_API_KEY", saved.generic]] as const) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
@@ -118,7 +118,7 @@ describe("inbox_summary triage", () => {
 
   it("prefers the namespaced key", async () => {
     process.env.TYPESAFE_API_KEY = "generic";
-    process.env.MAILBOX_MCP_TYPESAFE_API_KEY = "namespaced";
+    process.env.MAILASTER_TYPESAFE_API_KEY = "namespaced";
     expect(jevApiKey()).toBe("namespaced");
   });
 });

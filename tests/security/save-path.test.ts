@@ -23,24 +23,24 @@ beforeEach(() => {
   configDir = mkdtempSync("/tmp/mbx-protect-cfg-");
   logDir = mkdtempSync("/tmp/mbx-protect-log-");
   plain = mkdtempSync("/tmp/mbx-protect-plain-");
-  process.env.MAILBOX_MCP_CONFIG_DIR = configDir;
-  process.env.MAILBOX_MCP_LOG_DIR = logDir;
+  process.env.MAILASTER_CONFIG_DIR = configDir;
+  process.env.MAILASTER_LOG_DIR = logDir;
 });
 
 afterEach(() => {
-  delete process.env.MAILBOX_MCP_CONFIG_DIR;
-  delete process.env.MAILBOX_MCP_LOG_DIR;
+  delete process.env.MAILASTER_CONFIG_DIR;
+  delete process.env.MAILASTER_LOG_DIR;
   for (const d of [configDir, logDir, plain]) rmSync(d, { recursive: true, force: true });
 });
 
 describe("nothing the model calls may write into the config or log directory", () => {
   it("validateSavePath refuses the config dir, the log dir, their subdirectories and symlinks into them", () => {
     for (const dir of [configDir, join(configDir, "pending"), join(configDir, "accounts", "x"), logDir, join(logDir, "sub")]) {
-      expect(() => validateSavePath(dir), dir).toThrow(/inside the mailbox-mcp config or log directory/);
+      expect(() => validateSavePath(dir), dir).toThrow(/inside the mailaster config or log directory/);
     }
     const link = join(plain, "innocent");
     symlinkSync(configDir, link);
-    expect(() => validateSavePath(join(link, "pending"))).toThrow(/inside the mailbox-mcp config or log directory/);
+    expect(() => validateSavePath(join(link, "pending"))).toThrow(/inside the mailaster config or log directory/);
     expect(validateSavePath(plain)).toBe(realpathSync.native(plain));
     expect(validateSavePath(join(plain, "new", "deeper"))).toBe(join(realpathSync.native(plain), "new", "deeper"));
   });
@@ -53,9 +53,9 @@ describe("nothing the model calls may write into the config or log directory", (
     expect(pathIsInside(variant, configDir)).toBe(true);
     expect(pathIsInside(join(variant, "pending"), configDir)).toBe(true);
     expect(isInsideProtectedDir(join(variant, "accounts.json"))).toBe(true);
-    expect(() => validateSavePath(variant)).toThrow(/inside the mailbox-mcp config or log directory/);
-    expect(() => validateSavePath(join(variant, "pending"))).toThrow(/inside the mailbox-mcp config or log directory/);
-    expect(() => validateSavePath(join(swapCase(logDir), "x"))).toThrow(/inside the mailbox-mcp config or log directory/);
+    expect(() => validateSavePath(variant)).toThrow(/inside the mailaster config or log directory/);
+    expect(() => validateSavePath(join(variant, "pending"))).toThrow(/inside the mailaster config or log directory/);
+    expect(() => validateSavePath(join(swapCase(logDir), "x"))).toThrow(/inside the mailaster config or log directory/);
     expect(validateSavePath(swapCase(plain))).toBe(realpathSync.native(plain));
   });
 
@@ -73,10 +73,10 @@ describe("nothing the model calls may write into the config or log directory", (
   });
 
   it("the default directories are protected when the variables are unset", () => {
-    delete process.env.MAILBOX_MCP_CONFIG_DIR;
-    delete process.env.MAILBOX_MCP_LOG_DIR;
+    delete process.env.MAILASTER_CONFIG_DIR;
+    delete process.env.MAILASTER_LOG_DIR;
     const [cfg, log] = protectedDirs();
-    expect(cfg).toMatch(/\.mailbox-mcp$/);
+    expect(cfg).toMatch(/\.mailaster$/);
     expect(log).toBe(cfg);
     expect(isInsideProtectedDir(join(cfg, "accounts.json"))).toBe(true);
     expect(isInsideProtectedDir(cfg + "-other")).toBe(false);
@@ -89,13 +89,13 @@ describe("nothing the model calls may write into the config or log directory", (
     writeFileSync(join(logDir, "sends.jsonl"), "");
     const ok = join(plain, "report.pdf");
     writeFileSync(ok, "%PDF-1.4");
-    expect(() => loadAttachmentFromPath(secret)).toThrow(/inside the mailbox-mcp config or log directory/);
-    expect(() => loadAttachmentFromPath(join(logDir, "sends.jsonl"))).toThrow(/inside the mailbox-mcp config or log directory/);
+    expect(() => loadAttachmentFromPath(secret)).toThrow(/inside the mailaster config or log directory/);
+    expect(() => loadAttachmentFromPath(join(logDir, "sends.jsonl"))).toThrow(/inside the mailaster config or log directory/);
     const link = join(plain, "looks-fine.json");
     symlinkSync(secret, link);
-    expect(() => loadAttachmentFromPath(link)).toThrow(/inside the mailbox-mcp config or log directory/);
+    expect(() => loadAttachmentFromPath(link)).toThrow(/inside the mailaster config or log directory/);
     if (caseInsensitive()) {
-      expect(() => loadAttachmentFromPath(swapCase(secret))).toThrow(/inside the mailbox-mcp config or log directory/);
+      expect(() => loadAttachmentFromPath(swapCase(secret))).toThrow(/inside the mailaster config or log directory/);
     }
     expect(loadAttachmentFromPath(ok).filename).toBe("report.pdf");
   });
@@ -140,7 +140,7 @@ describe("saveFile writes only to the canonical directory it validated", () => {
 
   it("refuses when a directory component is a symlink into a protected directory", () => {
     symlinkSync(configDir, join(plain, "detour"));
-    expect(() => saveFile(join(plain, "detour", "pending"), "deadbeef.json", Buffer.from("{}"))).toThrow(/inside the mailbox-mcp config or log directory/);
+    expect(() => saveFile(join(plain, "detour", "pending"), "deadbeef.json", Buffer.from("{}"))).toThrow(/inside the mailaster config or log directory/);
     expect(existsSync(join(configDir, "pending"))).toBe(false);
   });
 
@@ -150,7 +150,7 @@ describe("saveFile writes only to the canonical directory it validated", () => {
       rmSync(target, { recursive: true, force: true });
       symlinkSync(configDir, target);
     };
-    expect(() => saveFile(target, "x.eml", Buffer.from("x"), swapIn)).toThrow(/inside the mailbox-mcp config or log directory/);
+    expect(() => saveFile(target, "x.eml", Buffer.from("x"), swapIn)).toThrow(/inside the mailaster config or log directory/);
     expect(existsSync(join(configDir, "x.eml"))).toBe(false);
   });
 

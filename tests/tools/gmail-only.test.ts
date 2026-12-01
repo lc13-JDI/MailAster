@@ -47,10 +47,10 @@ describe("gmail-only tools", () => {
   let logDir: string;
   beforeAll(() => {
     logDir = mkdtempSync(join(tmpdir(), "mbx-gmail-only-"));
-    process.env.MAILBOX_MCP_LOG_DIR = logDir;
+    process.env.MAILASTER_LOG_DIR = logDir;
   });
   afterAll(() => {
-    delete process.env.MAILBOX_MCP_LOG_DIR;
+    delete process.env.MAILASTER_LOG_DIR;
     rmSync(logDir, { recursive: true, force: true });
   });
 
@@ -134,7 +134,7 @@ describe("gmail-only tools", () => {
     const { writeFileSync, mkdtempSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
-    const dir = mkdtempSync(join(tmpdir(), "mailbox-mcp-test-"));
+    const dir = mkdtempSync(join(tmpdir(), "mailaster-test-"));
     const file = join(dir, "invoice.pdf");
     writeFileSync(file, "fake-pdf-bytes");
 

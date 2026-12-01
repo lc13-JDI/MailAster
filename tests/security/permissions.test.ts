@@ -8,7 +8,7 @@ describe("file permissions", () => {
   let tempDir: string;
 
   beforeEach(() => {
-    tempDir = mkdtempSync(join(tmpdir(), "mailbox-mcp-test-"));
+    tempDir = mkdtempSync(join(tmpdir(), "mailaster-test-"));
   });
 
   afterEach(() => {

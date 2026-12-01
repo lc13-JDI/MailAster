@@ -1,0 +1,42 @@
+# Node build output and local tools
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.DS_Store
+.codex/
+.claude/
+.playwright-mcp/
+临时文件_*/
+保留中间文件_*/
+
+# Local accounts, credentials and runtime state
+.env
+.env.*
+!.env.example
+.npmrc
+.mailaster/
+.mailbox-mcp/
+accounts.json
+credentials.json
+token.json
+tokens.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.keychain-db
+*.log
+*.jsonl
+*.sqlite*
+
+# Local mail, receipts and user-selected downloads
+/private/
+/downloads/
+/attachments/
+/invoices/
+*.eml
+*.mbox
+*.msg
+*.pdf
+*.ofd

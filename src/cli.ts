@@ -28,11 +28,11 @@ export interface CliDeps {
 
 const USAGE = [
   "Usage:",
-  "  mailbox-mcp                 start the MCP server on stdio",
-  "  mailbox-mcp pending         list sends waiting for approval",
-  "  mailbox-mcp show <id>       print one pending send in full",
-  "  mailbox-mcp approve <id>    send it, after you confirm at the terminal",
-  "  mailbox-mcp reject <id>     drop it without sending",
+  "  mailaster                 start the MCP server on stdio",
+  "  mailaster pending         list sends waiting for approval",
+  "  mailaster show <id>       print one pending send in full",
+  "  mailaster approve <id>    send it, after you confirm at the terminal",
+  "  mailaster reject <id>     drop it without sending",
 ].join("\n");
 
 const CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
@@ -140,7 +140,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
       return 1;
     }
     if (!found) {
-      print(`No pending send with id ${id}. Run \`mailbox-mcp pending\` to list the queue.`);
+      print(`No pending send with id ${id}. Run \`mailaster pending\` to list the queue.`);
       return 1;
     }
     if (command === "show") {
@@ -166,12 +166,12 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
 async function approve(spec: PendingSend, digest: string, deps: CliDeps, print: (line: string) => void, now: number): Promise<number> {
   print(formatPending(spec, now));
   if (isExpired(spec, now)) {
-    print(`Not sent: ${spec.id} was queued more than 7 days ago and has expired. Run \`mailbox-mcp reject ${spec.id}\` to remove it, or ask for the message again.`);
+    print(`Not sent: ${spec.id} was queued more than 7 days ago and has expired. Run \`mailaster reject ${spec.id}\` to remove it, or ask for the message again.`);
     return 1;
   }
   const hidden = hiddenCharacterCount(spec);
   if (hidden > 0) {
-    print(`Not sent: the message contains ${hidden} control, bidirectional or zero-width characters, which can make the terminal show something other than what would be sent. Run \`mailbox-mcp reject ${spec.id}\` and ask for it again without them.`);
+    print(`Not sent: the message contains ${hidden} control, bidirectional or zero-width characters, which can make the terminal show something other than what would be sent. Run \`mailaster reject ${spec.id}\` and ask for it again without them.`);
     return 1;
   }
 
@@ -244,7 +244,7 @@ async function approve(spec: PendingSend, digest: string, deps: CliDeps, print: 
     // What was displayed came from memory; make sure the file on disk is still
     // that same message before acting in its name.
     if (readPendingWithDigest(spec.id)?.digest !== digest) {
-      print(`Not sent: the pending file for ${spec.id} changed or disappeared while you were approving. Run \`mailbox-mcp show ${spec.id}\` and start again.`);
+      print(`Not sent: the pending file for ${spec.id} changed or disappeared while you were approving. Run \`mailaster show ${spec.id}\` and start again.`);
       return 1;
     }
 

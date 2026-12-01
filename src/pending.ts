@@ -46,7 +46,7 @@ export interface PendingSend {
 const ID_PATTERN = /^[0-9a-f]{8}$/;
 
 export function pendingDir(): string {
-  return join(process.env.MAILBOX_MCP_CONFIG_DIR || join(homedir(), ".mailbox-mcp"), "pending");
+  return join(process.env.MAILASTER_CONFIG_DIR || join(homedir(), ".mailaster"), "pending");
 }
 
 function pendingPath(id: string): string {

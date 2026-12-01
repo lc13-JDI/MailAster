@@ -17,29 +17,29 @@ const ctx = {
 const names = () => getAllToolDefinitions().map((d) => d.name);
 
 afterEach(() => {
-  delete process.env.MAILBOX_MCP_PROFILE;
-  delete process.env.MAILBOX_MCP_TOOLS;
+  delete process.env.MAILASTER_PROFILE;
+  delete process.env.MAILASTER_TOOLS;
 });
 
-describe("MAILBOX_MCP_PROFILE", () => {
+describe("MAILASTER_PROFILE", () => {
   it("defaults to full when unset, empty or 'full'", () => {
-    delete process.env.MAILBOX_MCP_PROFILE;
+    delete process.env.MAILASTER_PROFILE;
     expect(activeProfile()).toBe("full");
     expect(names()).toHaveLength(49);
-    process.env.MAILBOX_MCP_PROFILE = "";
+    process.env.MAILASTER_PROFILE = "";
     expect(activeProfile()).toBe("full");
-    process.env.MAILBOX_MCP_PROFILE = " Full ";
+    process.env.MAILASTER_PROFILE = " Full ";
     expect(activeProfile()).toBe("full");
   });
 
   it("fails loudly on an unknown value", () => {
-    process.env.MAILBOX_MCP_PROFILE = "readonly";
-    expect(() => activeProfile()).toThrow(/MAILBOX_MCP_PROFILE must be "full", "draft" or "read" \(got "readonly"\)/);
-    expect(() => getAllToolDefinitions()).toThrow(/MAILBOX_MCP_PROFILE/);
+    process.env.MAILASTER_PROFILE = "readonly";
+    expect(() => activeProfile()).toThrow(/MAILASTER_PROFILE must be "full", "draft" or "read" \(got "readonly"\)/);
+    expect(() => getAllToolDefinitions()).toThrow(/MAILASTER_PROFILE/);
   });
 
   it("read lists exactly the tools annotated readOnlyHint", () => {
-    process.env.MAILBOX_MCP_PROFILE = "read";
+    process.env.MAILASTER_PROFILE = "read";
     const expected = Object.entries(TOOL_ANNOTATIONS).filter(([, a]) => a.readOnlyHint === true).map(([n]) => n).sort();
     expect(names().sort()).toEqual(expected);
     expect(names()).toContain("search_emails");
@@ -48,7 +48,7 @@ describe("MAILBOX_MCP_PROFILE", () => {
   });
 
   it("draft lists everything except the tools that can make mail leave", () => {
-    process.env.MAILBOX_MCP_PROFILE = "draft";
+    process.env.MAILASTER_PROFILE = "draft";
     const listed = names();
     expect(listed).toHaveLength(49 - DRAFT_PROFILE_EXCLUDED.size);
     for (const excluded of DRAFT_PROFILE_EXCLUDED) expect(listed, excluded).not.toContain(excluded);
@@ -67,31 +67,31 @@ describe("MAILBOX_MCP_PROFILE", () => {
   });
 
   it("refuses calls to hidden tools with an error naming the profile", async () => {
-    process.env.MAILBOX_MCP_PROFILE = "read";
+    process.env.MAILASTER_PROFILE = "read";
     const draft = await handleToolCall("create_draft", { account: "personal", to: ["a@example.net"], subject: "s", body: "b" }, ctx);
     expect(draft.isError).toBe(true);
-    expect(draft.content[0].text).toMatch(/MAILBOX_MCP_PROFILE="read"/);
+    expect(draft.content[0].text).toMatch(/MAILASTER_PROFILE="read"/);
     expect(ctx.getProvider).not.toHaveBeenCalled();
 
-    process.env.MAILBOX_MCP_PROFILE = "draft";
+    process.env.MAILASTER_PROFILE = "draft";
     for (const tool of ["send_email", "send_draft", "set_vacation", "unsubscribe", "authenticate", "reauth", "remove_account"]) {
       const result = await handleToolCall(tool, { account: "personal" }, ctx);
       expect(result.isError, tool).toBe(true);
-      expect(result.content[0].text, tool).toMatch(/MAILBOX_MCP_PROFILE="draft"/);
+      expect(result.content[0].text, tool).toMatch(/MAILASTER_PROFILE="draft"/);
     }
     expect(ctx.getProvider).not.toHaveBeenCalled();
   });
 
   it("still routes calls to tools the profile allows", async () => {
-    process.env.MAILBOX_MCP_PROFILE = "read";
+    process.env.MAILASTER_PROFILE = "read";
     const result = await handleToolCall("list_accounts", {}, ctx);
     expect(result.isError).toBeUndefined();
     expect(result.content[0].text).toContain("No accounts configured");
   });
 
-  it("composes with MAILBOX_MCP_TOOLS: both must allow a tool", async () => {
-    process.env.MAILBOX_MCP_PROFILE = "draft";
-    process.env.MAILBOX_MCP_TOOLS = "core";
+  it("composes with MAILASTER_TOOLS: both must allow a tool", async () => {
+    process.env.MAILASTER_PROFILE = "draft";
+    process.env.MAILASTER_TOOLS = "core";
     const listed = names();
     const core = Object.entries(TOOL_GROUPS).filter(([, g]) => g === "core").map(([n]) => n);
     expect(listed.sort()).toEqual(core.filter((n) => !DRAFT_PROFILE_EXCLUDED.has(n)).sort());
@@ -101,8 +101,8 @@ describe("MAILBOX_MCP_PROFILE", () => {
     expect(listed).not.toContain("authenticate");
 
     const byGroup = await handleToolCall("bulk_trash", { account: "personal", query: "x" }, ctx);
-    expect(byGroup.content[0].text).toContain("MAILBOX_MCP_TOOLS");
+    expect(byGroup.content[0].text).toContain("MAILASTER_TOOLS");
     const byProfile = await handleToolCall("send_email", { account: "personal" }, ctx);
-    expect(byProfile.content[0].text).toContain("MAILBOX_MCP_PROFILE");
+    expect(byProfile.content[0].text).toContain("MAILASTER_PROFILE");
   });
 });

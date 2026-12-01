@@ -38,7 +38,7 @@ export interface Triage {
 }
 
 export function jevApiKey(): string | undefined {
-  return process.env.MAILBOX_MCP_TYPESAFE_API_KEY || process.env.TYPESAFE_API_KEY || undefined;
+  return process.env.MAILASTER_TYPESAFE_API_KEY || process.env.TYPESAFE_API_KEY || undefined;
 }
 
 function stateFor(m: EmailSummary): string {

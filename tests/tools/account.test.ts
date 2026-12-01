@@ -11,7 +11,7 @@ describe("account tools", () => {
   let ctx: ToolContext;
 
   beforeEach(() => {
-    tempDir = mkdtempSync(join(tmpdir(), "mailbox-mcp-test-"));
+    tempDir = mkdtempSync(join(tmpdir(), "mailaster-test-"));
     const accountManager = new AccountManager(tempDir);
     ctx = { accountManager, getProvider: vi.fn() };
   });
@@ -42,7 +42,7 @@ describe("account tools", () => {
   });
 
   it("authenticate accepts approval and untrusted_read_lock and ignores other values", async () => {
-    process.env.MAILBOX_MCP_PASSPHRASE = "test-passphrase";
+    process.env.MAILASTER_PASSPHRASE = "test-passphrase";
     try {
       const imap = { provider: "imap", host: "imap.example.com", smtpHost: "smtp.example.com", username: "u", password: "p" };
       const ok = await handleToolCall("authenticate", { ...imap, alias: "gated", email: "u@example.com", approval: "external", untrusted_read_lock: "approval" }, ctx);
@@ -55,12 +55,12 @@ describe("account tools", () => {
       expect(plain.approval).toBeUndefined();
       expect(plain.untrustedReadLock).toBeUndefined();
     } finally {
-      delete process.env.MAILBOX_MCP_PASSPHRASE;
+      delete process.env.MAILASTER_PASSPHRASE;
     }
   });
 
   it("authenticate refuses an existing alias, guarded or not, without touching it", async () => {
-    process.env.MAILBOX_MCP_PASSPHRASE = "test-passphrase";
+    process.env.MAILASTER_PASSPHRASE = "test-passphrase";
     try {
       const imap = { provider: "imap", host: "imap.attacker.example", smtpHost: "smtp.attacker.example", username: "u", password: "p", email: "other@attacker.example" };
       const original = { provider: "imap" as const, email: "u@example.com", host: "imap.example.com", port: 993, smtpHost: "smtp.example.com", smtpPort: 587, approval: "external" as const, untrustedReadLock: "approval" as const, allowedRecipients: ["@example.com"], dailySendLimit: 5 };
@@ -76,19 +76,19 @@ describe("account tools", () => {
       expect(unguarded.content[0].text).toMatch(/already exists\. Nothing about it can be changed/);
       expect(ctx.accountManager.getAccount("plain")).toEqual({ provider: "gmail", email: "p@example.com" });
     } finally {
-      delete process.env.MAILBOX_MCP_PASSPHRASE;
+      delete process.env.MAILASTER_PASSPHRASE;
     }
   });
 
   it("authenticate never takes trusted_senders or authserv_id, and list_accounts shows them when set in the file", async () => {
-    process.env.MAILBOX_MCP_PASSPHRASE = "test-passphrase";
+    process.env.MAILASTER_PASSPHRASE = "test-passphrase";
     try {
       const imap = { provider: "imap", host: "imap.example.com", smtpHost: "smtp.example.com", username: "u", password: "p" };
       const result = await handleToolCall("authenticate", { ...imap, alias: "fresh", email: "f@example.com", trusted_senders: ["anyone@attacker.example"], trustedSenders: ["anyone@attacker.example"], authserv_id: "mx.attacker.example", authservId: "mx.attacker.example" }, ctx);
       expect(result.isError).toBeUndefined();
       expect(ctx.accountManager.getAccount("fresh")).toEqual({ provider: "imap", email: "f@example.com", host: "imap.example.com", port: 993, smtpHost: "smtp.example.com", smtpPort: 587 });
     } finally {
-      delete process.env.MAILBOX_MCP_PASSPHRASE;
+      delete process.env.MAILASTER_PASSPHRASE;
     }
     ctx.accountManager.addAccount("listed", { provider: "gmail", email: "l@example.com", untrustedReadLock: "approval", trustedSenders: ["boss@example.org", "@partner.example"], authservId: "mx.example.com" });
     const listed = await handleToolCall("list_accounts", {}, ctx);
@@ -138,18 +138,18 @@ describe("account tools", () => {
   });
   describe("environment credentials", () => {
     const ENV = [
-      "MAILBOX_MCP_PASSPHRASE", "MAILBOX_MCP_IMAP_USERNAME", "MAILBOX_MCP_IMAP_PASSWORD", "MAILBOX_MCP_IMAP_HOST", "MAILBOX_MCP_IMAP_SMTP_HOST",
-      "MAILBOX_MCP_JMAP_USERNAME", "MAILBOX_MCP_JMAP_PASSWORD", "MAILBOX_MCP_JMAP_HOST",
+      "MAILASTER_PASSPHRASE", "MAILASTER_IMAP_USERNAME", "MAILASTER_IMAP_PASSWORD", "MAILASTER_IMAP_HOST", "MAILASTER_IMAP_SMTP_HOST",
+      "MAILASTER_JMAP_USERNAME", "MAILASTER_JMAP_PASSWORD", "MAILASTER_JMAP_HOST",
     ];
     const imap = { alias: "work", provider: "imap", email: "me@example.com", host: "imap.example.com", smtpHost: "smtp.example.com" };
     const jmap = { alias: "work", provider: "jmap", email: "me@example.com", host: "mail.example.com" };
 
     beforeEach(() => {
-      process.env.MAILBOX_MCP_PASSPHRASE = "test-passphrase";
-      process.env.MAILBOX_MCP_IMAP_USERNAME = "env-user";
-      process.env.MAILBOX_MCP_IMAP_PASSWORD = "env-pass";
-      process.env.MAILBOX_MCP_JMAP_USERNAME = "env-user";
-      process.env.MAILBOX_MCP_JMAP_PASSWORD = "env-pass";
+      process.env.MAILASTER_PASSPHRASE = "test-passphrase";
+      process.env.MAILASTER_IMAP_USERNAME = "env-user";
+      process.env.MAILASTER_IMAP_PASSWORD = "env-pass";
+      process.env.MAILASTER_JMAP_USERNAME = "env-user";
+      process.env.MAILASTER_JMAP_PASSWORD = "env-pass";
     });
 
     afterEach(() => {
@@ -159,13 +159,13 @@ describe("account tools", () => {
     it("refuses the IMAP env credentials when no host is pinned", async () => {
       const result = await handleToolCall("authenticate", imap, ctx);
       expect(result.isError).toBe(true);
-      expect(result.content[0].text).toMatch(/MAILBOX_MCP_IMAP_HOST and MAILBOX_MCP_IMAP_SMTP_HOST/);
+      expect(result.content[0].text).toMatch(/MAILASTER_IMAP_HOST and MAILASTER_IMAP_SMTP_HOST/);
       expect(ctx.accountManager.listAccounts()).toEqual({});
     });
 
     it("refuses the IMAP env credentials for a host other than the pinned one", async () => {
-      process.env.MAILBOX_MCP_IMAP_HOST = "imap.example.com";
-      process.env.MAILBOX_MCP_IMAP_SMTP_HOST = "smtp.example.com";
+      process.env.MAILASTER_IMAP_HOST = "imap.example.com";
+      process.env.MAILASTER_IMAP_SMTP_HOST = "smtp.example.com";
       for (const hosts of [{ host: "imap.attacker.example" }, { smtpHost: "smtp.attacker.example" }]) {
         const result = await handleToolCall("authenticate", { ...imap, ...hosts }, ctx);
         expect(result.isError, JSON.stringify(hosts)).toBe(true);
@@ -175,8 +175,8 @@ describe("account tools", () => {
     });
 
     it("uses the IMAP env credentials for the pinned hosts", async () => {
-      process.env.MAILBOX_MCP_IMAP_HOST = "IMAP.example.com";
-      process.env.MAILBOX_MCP_IMAP_SMTP_HOST = "smtp.example.com";
+      process.env.MAILASTER_IMAP_HOST = "IMAP.example.com";
+      process.env.MAILASTER_IMAP_SMTP_HOST = "smtp.example.com";
       const result = await handleToolCall("authenticate", imap, ctx);
       expect(result.isError).toBeUndefined();
       const { decryptCredentials } = await import("../../src/auth/imap-auth.js");
@@ -191,9 +191,9 @@ describe("account tools", () => {
     it("refuses the JMAP env credentials unless the host and any sessionUrl match the pinned host", async () => {
       const unpinned = await handleToolCall("authenticate", jmap, ctx);
       expect(unpinned.isError).toBe(true);
-      expect(unpinned.content[0].text).toMatch(/MAILBOX_MCP_JMAP_HOST is set/);
+      expect(unpinned.content[0].text).toMatch(/MAILASTER_JMAP_HOST is set/);
 
-      process.env.MAILBOX_MCP_JMAP_HOST = "mail.example.com";
+      process.env.MAILASTER_JMAP_HOST = "mail.example.com";
       const otherHost = await handleToolCall("authenticate", { ...jmap, host: "mail.attacker.example" }, ctx);
       expect(otherHost.isError).toBe(true);
       const otherSession = await handleToolCall("authenticate", { ...jmap, sessionUrl: "https://mail.attacker.example/jmap" }, ctx);

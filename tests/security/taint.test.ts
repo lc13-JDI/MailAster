@@ -69,8 +69,8 @@ describe("untrustedReadLock", () => {
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "mbx-taint-"));
     saveDir = mkdtempSync("/tmp/mbx-taint-save-");
-    process.env.MAILBOX_MCP_LOG_DIR = dir;
-    process.env.MAILBOX_MCP_CONFIG_DIR = dir;
+    process.env.MAILASTER_LOG_DIR = dir;
+    process.env.MAILASTER_CONFIG_DIR = dir;
     clearTaint();
     clearSendLimit("personal");
     configs = { personal: { provider: "gmail", email: "me@example.com", untrustedReadLock: "approval", trustedSenders: TRUSTED } };
@@ -88,8 +88,8 @@ describe("untrustedReadLock", () => {
   });
 
   afterEach(() => {
-    delete process.env.MAILBOX_MCP_LOG_DIR;
-    delete process.env.MAILBOX_MCP_CONFIG_DIR;
+    delete process.env.MAILASTER_LOG_DIR;
+    delete process.env.MAILASTER_CONFIG_DIR;
     rmSync(dir, { recursive: true, force: true });
     rmSync(saveDir, { recursive: true, force: true });
   });
@@ -428,10 +428,10 @@ describe("the local send log (used by the new-recipient check) matches whole add
   let dir: string;
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "mbx-sendlog-"));
-    process.env.MAILBOX_MCP_LOG_DIR = dir;
+    process.env.MAILASTER_LOG_DIR = dir;
   });
   afterEach(() => {
-    delete process.env.MAILBOX_MCP_LOG_DIR;
+    delete process.env.MAILASTER_LOG_DIR;
     rmSync(dir, { recursive: true, force: true });
   });
 

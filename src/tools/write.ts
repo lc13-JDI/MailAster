@@ -98,7 +98,7 @@ export function attachmentSpecs(paths: string[], loaded: Attachment[] | undefine
 
 // Writes the fully resolved send to the approval queue and tells the model
 // so. There is no tool that reads or approves the queue: the user does that
-// with `mailbox-mcp approve <id>` in a terminal, which is the point.
+// with `mailaster approve <id>` in a terminal, which is the point.
 export function queueOutgoing(gate: OutgoingGate, spec: Omit<PendingSend, "id" | "createdAt" | "reason" | "taintedBy">): ToolResult {
   const pending = queueSend({ ...spec, reason: gate.queueReason ?? "approval", taintedBy: gate.taintedBy });
   const why = gate.queueReason === "untrusted-read"
@@ -107,7 +107,7 @@ export function queueOutgoing(gate: OutgoingGate, spec: Omit<PendingSend, "id" |
   return {
     content: [{
       type: "text",
-      text: `Queued for approval, nothing was sent. Pending id: ${pending.id}. ${why} The user must review and approve it in their own terminal with \`mailbox-mcp approve ${pending.id}\` (\`mailbox-mcp pending\` lists the queue). This cannot be done from here; tell the user the id and stop.`,
+      text: `Queued for approval, nothing was sent. Pending id: ${pending.id}. ${why} The user must review and approve it in their own terminal with \`mailaster approve ${pending.id}\` (\`mailaster pending\` lists the queue). This cannot be done from here; tell the user the id and stop.`,
     }],
   };
 }
