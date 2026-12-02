@@ -39,9 +39,14 @@ function worker(operation:"create"|"verify") {
 function preferenceDigest() {
   const out = createHash("sha256");
   for (const action of ["list-keychains","default-keychain"]) {
-    const v = spawnSync("/usr/bin/security",[action,"-d","user"],{stdio:["ignore","pipe","pipe"]});
-    if (v.status !== 0) throw Error("Cannot establish keychain preference baseline.");
-    out.update(v.stdout).update("\0");
+    const v = spawnSync("/usr/bin/security",[action,"-d","user"],{
+      env:{...process.env,LC_ALL:"C"},stdio:["ignore","pipe","pipe"],
+    });
+    if (v.error || v.signal) throw Error("Cannot establish keychain preference baseline.");
+    const absent = action === "default-keychain" && v.status === 1 && v.stdout.length === 0 &&
+      v.stderr.toString("utf8").trim() === "security: SecKeychainCopyDomainDefault user: A default keychain could not be found.";
+    if (v.status !== 0 && !absent) throw Error("Cannot establish keychain preference baseline.");
+    out.update(action).update(absent ? "\0absent\0" : "\0present\0").update(v.stdout).update("\0");
   }
   return out.digest("hex");
 }
@@ -74,7 +79,9 @@ it.skipIf(process.platform !== "darwin")("upgrades independently signed workers 
   }
   function run(folder:string,args:string[],expected:string) {
     const r = spawnSync(join(folder,"mailaster"),args,{
-      env:{PATH:"/usr/bin:/bin",MAILASTER_NODE:process.execPath},stdio:["ignore","pipe","pipe"],encoding:"utf8",timeout:15000,
+      env:{PATH:"/usr/bin:/bin",MAILASTER_NODE:process.execPath,HOME:process.env.HOME,
+        CFFIXED_USER_HOME:process.env.CFFIXED_USER_HOME,TMPDIR:process.env.TMPDIR},
+      stdio:["ignore","pipe","pipe"],encoding:"utf8",timeout:15000,
     });
     expect(r.status,"isolated publisher fixture process (72/73/74 indicate database setup or unlock)").toBe(0);
     expect(r.stdout).toBe(expected);
