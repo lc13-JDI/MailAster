@@ -16,3 +16,10 @@
 固定包为 [mailaster-0.1.0-dev.8.tgz](distribution/mailaster-0.1.0-dev.8.tgz)，共 10 个文件。SHA-256 为 `2cfbf88aaaf21c1777d249f0397324378b3d2fc486e9f8caa97ea6c585a45847`。已安装文件与包内内容逐一相同。独立前缀的离线升级、Codex 重连、卸载保留账号以及显式解绑通过。首版最后一次 `npm run build` 成功，`npm test -- --reporter=dot` 通过 56 个文件的 742 项测试。
 
 第二台 Mac 上的首次安装、系统钥匙串提示和真人绑定由公开测试者验证。Windows、Intel Mac 和其他客户端各有独立的兼容性验证范围。
+
+
+## 第一次公开测试分发
+
+- 固定程序取自上文通过三家邮箱验收的 dev.8。分发目录同时提供原包与 SHA-256。公开仓库保留原作者提交、MIT 文本及依赖声明，维护者的私人实机记录单独留在本机。
+- 下载 GitHub 源码 ZIP，解压后双击根目录 `install.command`。本包要求 Apple 芯片、macOS 26+ 及指定的官方 Node。安装器优先复用并核验本机 Node，另有官方运行时下载路径。插件来自项目附带的本地来源，日常使用无需保留下载目录。
+- [中文安装和使用说明](README.md) · [三家邮箱授权码指南](docs/mailbox-authorization.md) · [维护者与其他客户端](docs/maintenance.md)。公开下载后的试装单独记录；第二台 Mac 的首次真人绑定由外部测试者完成。

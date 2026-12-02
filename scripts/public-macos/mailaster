@@ -1,0 +1,11 @@
+#!/bin/bash
+set -eu
+base=$(cd -P -- "$(dirname -- "$0")/.." && pwd)
+export MAILASTER_NODE="$base/runtime/node"
+export MAILASTER_CONFIG_DIR="${MAILASTER_CONFIG_DIR:-$HOME/.mailaster}"
+export MAILASTER_LOG_DIR="${MAILASTER_LOG_DIR:-$MAILASTER_CONFIG_DIR}"
+export MAILASTER_DOWNLOAD_DIR="${MAILASTER_DOWNLOAD_DIR:-$HOME/Downloads/mailaster}"
+for path in "$MAILASTER_CONFIG_DIR" "$MAILASTER_LOG_DIR" "$MAILASTER_DOWNLOAD_DIR"; do
+  [[ "$path" = /* ]] || { echo 'MailAster 数据目录需要绝对路径。' >&2; exit 1; }
+done
+exec "$base/package/dist/mailaster" "$@"

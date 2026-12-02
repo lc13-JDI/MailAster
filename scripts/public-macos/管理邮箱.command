@@ -1,0 +1,38 @@
+#!/bin/bash
+set -u
+base=$(cd -P -- "$(dirname -- "$0")" && pwd)
+mail="$base/bin/mailaster"
+[[ -t 0 && -t 1 ]] || { echo '请本人在终端打开管理邮箱.command。'; exit 1; }
+alias_prompt() {
+  printf '本地别名（如 work，使用字母、数字、下划线或短横线）：'
+  IFS= read -r alias && [[ "$alias" =~ ^[a-zA-Z0-9_-]{1,80}$ ]] || { echo '请输入有效的本地别名。'; return 1; }
+}
+while true; do
+  printf '\n%s\n' '1 绑定邮箱    2 检查连接    3 更换授权码    4 解除绑定' '5 确认或取消发送    6 列出已绑定邮箱    0 退出'
+  printf '请选择：'; IFS= read -r choice || exit 0
+  case "$choice" in
+    1)
+      printf '1 QQ    2 复旦大学云邮箱    3 网易 163：'; IFS= read -r number || exit 0
+      case "$number" in 1) preset=qq;; 2) preset=fudan;; 3) preset=163;; *) echo '请选择 1、2 或 3。'; continue;; esac
+      alias_prompt || continue
+      echo '请在即将打开的本机窗口内填写完整邮箱地址和授权码。'
+      "$mail" account add "$alias" "$preset" ;;
+    2|3|4)
+      alias_prompt || continue
+      case "$choice" in
+        2) "$mail" account check "$alias";;
+        3) "$mail" account reauth "$alias";;
+        4) printf '解除 %s 会移除本机绑定。请再输入一次该别名确认：' "$alias"
+           IFS= read -r confirm && [[ "$confirm" == "$alias" ]] && "$mail" account remove "$alias";;
+      esac ;;
+    5)
+      "$mail" pending
+      printf '输入待审编号（直接回车返回）：'; IFS= read -r id || exit 0
+      [[ "$id" =~ ^[a-f0-9]{8}$ ]] || continue
+      "$mail" show "$id" || continue
+      printf '1 打开独立确认窗口    2 取消此请求    回车返回：'; IFS= read -r op || exit 0
+      case "$op" in 1) "$mail" approve "$id";; 2) "$mail" reject "$id";; esac ;;
+    6) printf '%s\n' '{}' | "$mail" tool list_accounts | "$base/runtime/node" -e 'let s="";process.stdin.on("data",x=>s+=x).on("end",()=>{try{const r=JSON.parse(s);if(r.isError)throw Error();const t=r.content[0].text;console.log(t.includes("No accounts configured")?"尚未绑定邮箱。请选择 1。":t)}catch{console.error("账号列表读取失败。");process.exitCode=1}})' ;;
+    0) exit 0;; *) echo '请选择菜单中的编号。';;
+  esac
+done

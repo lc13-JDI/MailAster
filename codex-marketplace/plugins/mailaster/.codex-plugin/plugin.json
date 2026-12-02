@@ -1,0 +1,26 @@
+{
+  "name": "mailaster",
+  "version": "0.1.0-dev.8",
+  "description": "在 Mac 上读取 QQ、复旦云邮箱和网易 163 邮件，整理附件，编写并核对草稿。",
+  "author": { "name": "MailAster", "url": "https://github.com/lc13-JDI/MailAster" },
+  "homepage": "https://github.com/lc13-JDI/MailAster",
+  "license": "MIT",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "MailAster",
+    "shortDescription": "查邮件、整理附件、改草稿",
+    "longDescription": "连接在这台 Mac 上绑定的 QQ、复旦云邮箱或网易 163。先列出邮箱，再按主题或日期查信、保存附件，也可以起草回复，核对后在本机窗口确认发送。",
+    "developerName": "MailAster",
+    "category": "Productivity",
+    "capabilities": ["Read", "Write"],
+    "websiteURL": "https://github.com/lc13-JDI/MailAster",
+    "brandColor": "#195B59",
+    "composerIcon": "./assets/mailaster.svg",
+    "logo": "./assets/mailaster.svg",
+    "defaultPrompt": [
+      "用 MailAster 列出我已绑定的邮箱。",
+      "查找最近 30 天的发票邮件，按收件月份保存附件。",
+      "给我的邮箱起草一封测试信，让我核对后再发送。"
+    ]
+  }
+}

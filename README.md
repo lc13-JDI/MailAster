@@ -1,27 +1,61 @@
-# MailAster
+# MailAster 邮箱连接器
 
-MailAster 是面向 AI Agent 的本地多账号邮箱连接器。首版面向 macOS 上的 Codex，用同一组工具访问 QQ 邮箱、复旦大学云邮箱和网易 163 邮箱。计划提供搜索、阅读、附件下载、服务器草稿与经本人确认的发送和回复。
+在 Codex 里用中文查自己的邮箱，把附件下载到 Mac，或把回复留在邮箱的草稿箱里继续修改。首个公开测试版支持 QQ 个人邮箱、复旦大学云邮箱和网易 163，任选一个就能用。默认每封信都由你在 Mac 上核对后发送。
 
-## 开发状态
+**你需要一台 Apple 芯片的 Mac，运行 macOS 26 或更新版本，并已安装、登录 Codex 桌面版。** 点击屏幕左上角苹果菜单 →「关于本机」可查看芯片和系统版本。
 
-当前为开发基线。三家邮箱的实机验收在开发计划中逐项记录。本机钥匙串接入和强制真人确认完成前，请仅使用合成数据和隔离测试邮箱。
+## 安装后读到第一封信
 
-- [SPEC.md](SPEC.md) 定义产品边界、工具行为及首版验收。
-- [PLAN.md](PLAN.md) 列出阶段、检查点、验证证据和下一次会话的执行指令。
-- [AGENTS.md](AGENTS.md) 说明开发、测试、隐私和 Git 约定。
+1. **下载安装包。** [下载 MailAster（ZIP）](https://github.com/lc13-JDI/MailAster/archive/refs/heads/main.zip)，在访达的「下载」中解压，打开 `MailAster-main` 文件夹。若浏览器已经解压，直接打开文件夹。
+2. **双击 `install.command`。** 安装器会打开终端，核对测试包和所需的 Node.js 运行时。缺少兼容版本时会从 Node.js 官网下载。看到「首次绑定请双击」和管理入口的路径后，可移走刚才解压的文件夹。熟悉终端的用户也可在解压目录运行 `./install.command`。若 macOS 首次打开时提示无法验证开发者，请先核对下载来源，并参考 [Apple 关于首次打开软件的说明](https://support.apple.com/zh-cn/102445)。
+3. **在 Codex 找到 MailAster。** 重新打开 Codex，在「插件（Plugins）」中搜索 **MailAster**，然后开一个新聊天，说「用 MailAster 列出我已绑定的邮箱」。第一次看到“尚未配置账号”或 `No accounts configured`，说明 Codex 已经连上 MailAster。
+4. **绑定一个自己的邮箱。** 先按下方指南在邮箱官网生成授权码。打开访达，按 **⇧⌘G**，粘贴 `~/Library/Application Support/MailAster` 并回车。双击 `管理邮箱.command`，选 **1 绑定邮箱**，选择服务商并给邮箱起个本机简称，例如 `my-mail`。在「绑定 MailAster 邮箱」窗口里填完整邮箱地址和授权码，点「验证并绑定」。绑定成功后，菜单 **2 检查连接** 可以分别检查收信和发信，两项应显示 `ok`。检查连接不会寄出邮件。[三家邮箱授权码指南](docs/mailbox-authorization.md)
+5. **读一封能认出的信。** 先在邮箱网页给自己寄一封主题为「MailAster 测试」、带一个无隐私小附件的邮件。在 Codex 中说「用 my-mail 查收件箱里主题是『MailAster 测试』的信，告诉我收件日期，把附件下载到本机，给我文件路径」。用访达打开返回的文件，即可确认从邮箱到本机的整段流程。
 
-## 本地构建
+## 可以直接对 Codex 说
 
-使用 Node.js 22 和 npm，在项目根目录执行：
+把例子里的 `my-mail` 换成你绑定时填写的简称。
 
-```sh
-npm ci --ignore-scripts
-npm run build
-npm test
-```
+**列出并检查连接**
 
-源码的 MCP 入口为 `dist/server.js`，构建后用 `node dist/server.js` 启动 stdio 服务。拟用 npm 包、CLI 和本机 MCP 配置名均为 `mailaster`。当前包已设为私有发布状态，尚未发布到 npm 或 MCP Registry。
+> 用 MailAster 列出我已绑定的邮箱，并检查 my-mail 能否收信和发信。只检查连接。
 
-## 来源与许可
+**按收件月份整理发票附件**
 
-项目在独立仓库开发，保留 [jgalea/mailbox-mcp](https://github.com/jgalea/mailbox-mcp) 至 [043fcd2](https://github.com/jgalea/mailbox-mcp/commit/043fcd256db209e8a4d9667b7daadde6fbfb1d99) 的 Git 历史及上游作者的 MIT 声明。继承的变更记录可在 [CHANGELOG.md](CHANGELOG.md) 查阅。许可见 [LICENSE](LICENSE) 和 [第三方许可清单](THIRD_PARTY_NOTICES.md)。
+> 用 my-mail 找近 30 天收到的发票邮件。按上海时间的收件月份，把附件分到下载目录下对应的年-月文件夹，列出实际路径。有领取链接但没附件的邮件单独计数。
+
+默认下载到个人「下载」里的 `mailaster` 文件夹，即 `~/Downloads/mailaster`。邮件的发件时间和进入收件箱的时间可能跨月。这个例子按后者归类。
+
+**先改好草稿，再决定是否寄给自己**
+
+> 用 my-mail 给自己起草一封主题为「草稿测试」的信，收件地址就用我刚才那封「MailAster 测试」的发件地址。正文写「周三交第一版」。先保存，让我在网页邮箱的草稿箱里看一眼。
+
+> 把刚才草稿中的「周三」改成「周四」，读回最后的正文，然后把这版提交给我确认。
+
+第二步会返回一个待确认编号。打开 `管理邮箱.command`，选 **5 确认或取消发送**，输入编号，选 **1 打开独立确认窗口**。在「MailAster · 确认这一封邮件」中查看发件账号、收件人、抄送、密送、正文和附件。点「取消」会结束这个请求，草稿仍在，邮件不会寄出。想真正试发时，请 Codex 重新提交最终版，再点「确认这封邮件」并完成 macOS 身份验证。最后到自己的收件箱核对。遇到“回执未知”时请先查收件箱和原编号，避免重复投递。
+
+## 邮件、附件和密码保存在哪里
+
+- 邮件和草稿在原邮箱。普通查读和下载保留原来的已读或未读状态。
+- 邮箱授权码只填在本机绑定窗口，通过验证后保存在当前 macOS 用户的钥匙串。邮箱登录密码、短信验证码和授权码都不要发给 Codex 或维护者。
+- 查信时，Codex 所用模型可以看到工具返回的发件人、收件人、日期、主题、正文、附件名和下载路径。如果再让 Codex 阅读已下载的附件，附件内容也可能进入模型上下文。首次试用可只查自己准备的测试信。
+- 本机账号资料、待确认的邮件和投递回执默认位于 `~/.mailaster`。更换授权码用管理菜单 **3**。要停止使用一个邮箱，用 **4 解除绑定**，再到邮箱官网撤销对应的码。要移除本机程序，双击安装目录里的 `卸载 MailAster.command`。卸载会保留已有绑定和钥匙串条目；打算一起移除时先解除绑定。[撤销各家授权码](docs/mailbox-authorization.md)
+
+## 遇到问题
+
+| 看到了什么 | 可以怎么做 |
+|---|---|
+| Codex 找不到 MailAster | 确认安装器已经执行完毕，重新打开 Codex，在「插件」里搜索 MailAster，再开新聊天。曾手动配置过同名服务的项目会沿用原连接，先试“列出已绑定的邮箱”。 |
+| 能调用 MailAster，但账号列表为空 | 打开安装目录里的 `管理邮箱.command`，选 **1** 完成一次绑定。选 **6** 核对本机别名，再回 Codex 的新聊天重试。 |
+| 绑定或连接时显示认证失败 | 核对完整地址、服务商和网页的 IMAP/SMTP 状态。到邮箱官网生成该客户端专用的新码。首次绑定用菜单 **1**，已绑定的账号用 **3** 换码，随后用 **2** 检查连接。[授权码指南](docs/mailbox-authorization.md) |
+| 安装器报告芯片、系统或 Node 版本不匹配 | 先在「关于本机」核对 Apple 芯片和 macOS 26+。本版需要官方 arm64 Node.js **22.23.1**。满足条件时检查网络是否能访问 Node.js 官网，重跑同一安装器，由它选择、校验运行时。Intel Mac 暂未支持。[官方运行时目录](https://nodejs.org/dist/v22.23.1/) |
+
+## 在另一台 Mac 上试用
+
+把这段话连同仓库首页发给测试者即可。[仓库首页](https://github.com/lc13-JDI/MailAster)
+
+> 请从首页下载，在自己的 Apple 芯片 Mac 上绑定一个邮箱。用网页给自己寄一封「MailAster 测试」，附上一个可以分享的小文件。在 Codex 里找到它，下载并打开附件，再起草一封回复，改一句话，然后选「取消」。愿意测发送时，可以另行确认给自己寄一封。反馈告诉我能做到哪一步、Mac 芯片、macOS 和 Codex 版本，以及隐去邮箱和邮件内容后的报错。请勿附授权码或私人邮件截图。
+
+三家邮箱已在维护者的 Mac 上实测。第二台 Mac 的首次绑定和真人使用仍待测试者验证。Claude Code、WorkBuddy 和 DeepSeek Harness 的参考配置见维护文档。当前测试包为 `0.1.0-dev.8`。[固定程序包](distribution/mailaster-0.1.0-dev.8.tgz) · [SHA-256 校验值](distribution/SHA256SUMS) · [维护与其他客户端](docs/maintenance.md)
+
+MailAster 基于 jgalea 的 mailbox-mcp，保留上游历史与 MIT 许可。[上游版本](https://github.com/jgalea/mailbox-mcp/commit/043fcd256db209e8a4d9667b7daadde6fbfb1d99) · [LICENSE](LICENSE) · [第三方许可](THIRD_PARTY_NOTICES.md)

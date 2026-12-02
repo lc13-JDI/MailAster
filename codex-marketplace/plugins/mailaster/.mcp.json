@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "mailaster": {
+      "command": "/bin/sh",
+      "args": ["-c", "exec \"$HOME/Library/Application Support/MailAster/bin/mailaster\""]
+    }
+  }
+}

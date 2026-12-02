@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>MailAster</title>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="#195B59"/>
+  <path d="M40 91h176v95a10 10 0 0 1-10 10H50a10 10 0 0 1-10-10z" fill="#EAF4E9"/>
+  <path d="m42 94 79 59a12 12 0 0 0 14 0l79-59" fill="none" stroke="#195B59" stroke-width="10" stroke-linejoin="round"/>
+  <path d="m181 34 4 19 17-10-9 17 20 4-20 4 9 17-17-9-4 20-4-20-17 9 9-17-20-4 20-4-9-17 17 10z" fill="#F9C65F" stroke="#195B59" stroke-width="4" stroke-linejoin="round"/>
+</svg>
