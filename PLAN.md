@@ -24,3 +24,12 @@
 - 下载 GitHub 源码 ZIP，解压后双击根目录 `install.command`。本包要求 Apple 芯片、macOS 26+ 及指定的官方 Node。安装器优先复用并核验本机 Node，另有官方运行时下载路径。插件来自项目附带的本地来源，日常使用无需保留下载目录。
 - [中文安装和使用说明](README.md) · [三家邮箱授权码指南](docs/mailbox-authorization.md) · [维护者与其他客户端](docs/maintenance.md)。公开下载后的试装单独记录；第二台 Mac 的首次真人绑定由外部测试者完成。
 - 在干净检出中运行 `npm ci --ignore-scripts`、`npm run build`、`npm test -- --reporter=dot`。首次回归发现空用户目录没有默认钥匙串，且嵌套检出的临时构建会向上找到另一份依赖。测试现在识别系统明确返回的“没有默认钥匙串”，临时构建目录放在相应检出内。macOS 26.6.2 arm64、官方 Node 22.23.1 复跑，构建成功，57 个文件的 744 项测试全部通过。
+
+### 从公开首页下载后的验收
+
+- 首次推送前核对了 75 个提交、178 个当前文件与包内全部 10 个文件。匿名打开[公开首页](https://github.com/lc13-JDI/MailAster)，从 README 正文取得[实际下载地址](https://github.com/lc13-JDI/MailAster/archive/refs/heads/main.zip)。已将 ZIP 的完整文件清单、每个 Git blob 的摘要、可执行位和包的 SHA-256 与[本次实装的提交 bb69d96](https://github.com/lc13-JDI/MailAster/commit/bb69d96c97270ad0c34366cfc66587344d4b63ad) 对照，全部相符。
+- 在 Apple 芯片 Mac 上复用官方 Node 22.23.1，以任务专用目录作为临时目录，执行 `node scripts/verify-codex-plugin.mjs --codex "$desktop_codex" --install "$public_checkout/install.command"`。安装入口仅运行一次。带空格的独立用户目录容纳本次试装的程序、Codex 配置、插件缓存、空账号配置和日志。
+- 桌面 Codex 附带的 app-server（CLI 0.171.0-alpha.13.2）在插件未启用时能列出 MailAster 及图标；重复启用后，移走下载目录，两个独立新聊天均完成 stdio 握手，调用 `list_accounts` 得到空账号列表。已有手工注册的模拟项目中，原只读服务保持唯一。实际运行卸载入口后，程序和插件来源已移除，模拟账号文件和保留标记原样可读。
+- 对重复安装另用三个合成用例检验原安装器的文件更新逻辑。相同文件保持原样；更新在第一个文件写入后中断，重跑可按已保存的摘要补齐剩余文件；遇到用户文件冲突会保留原文件和安装记录。这三项测试使用虚拟文件。在同一干净检出再次运行 `npm run build` 与 `npm test -- --reporter=dot`，57 个文件、747 项全部通过。最终记录提交仅涉及本页及该测试文件，已实装的安装入口、插件和 dev.8 包逐字节相同。
+- 试装前后核对日常 Codex、项目配置、原有绑定元数据、安装目录和插件目录，共 13 个对照项，差异为零。此次只通过本机桌面后端调用，桌面插件页实看、首次打开时的系统提示、在第二台 Mac 上手动绑定和阅读第一封测试信留给外部测试者。
+- 本机测试结果见上表。[首次公开提交的 GitHub Actions 运行](https://github.com/lc13-JDI/MailAster/actions/runs/46842494022) 在分配运行环境前终止，云端测试未执行。
