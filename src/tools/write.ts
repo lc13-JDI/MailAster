@@ -3,9 +3,10 @@ import { loadAttachments } from "../security/attachment-loader.js";
 import { checkOutgoing } from "../security/send-guard.js";
 import { stripFencing } from "../security/sanitize.js";
 import { isTainted } from "../security/taint.js";
-import { recordSend } from "../sendlog.js";
+import { createHash } from "node:crypto";
+import { allowsInternalSending } from "../internal-sending.js";
 import { queueSend, type PendingAttachment, type PendingReason, type PendingSend } from "../pending.js";
-import { ensureForwardPrefix, ensureReplyPrefix } from "../providers/headers.js";
+import { ensureForwardPrefix, ensureReplyPrefix, replyRecipients, imapSender } from "../providers/headers.js";
 import type { Attachment, MailProvider } from "../providers/interface.js";
 
 const sendCounts = new Map<string, { count: number; resetAt: number }>();
@@ -47,10 +48,14 @@ export interface OutgoingArgs {
 
 export interface OutgoingGate {
   provider: MailProvider;
+  accountManager?: ToolContext["accountManager"];
   draftsOnly: boolean;
   /** Set when the send must go to the approval queue instead of the provider. */
   queueReason?: PendingReason;
   taintedBy?: string;
+  accountEmail?: string;
+  accountId?: string;
+  imapAliases?: string[];
 }
 
 // Shared gate for every tool that sends. Returns the provider when the send
@@ -60,6 +65,7 @@ export interface OutgoingGate {
 // Nothing the model passes in args reaches the lock or approval decisions.
 export async function gateOutgoing(args: Record<string, unknown>, ctx: ToolContext, out: OutgoingArgs): Promise<OutgoingGate | ToolResult> {
   const config = lookupAccount(ctx, out.account);
+  if (config?.provider === "imap") imapSender(config.email, config.selfAliases, args.from as string | undefined);
   const draftsOnly = !!config?.draftsOnly;
   const provider = await ctx.getProvider(out.account);
   const error = await checkOutgoing({
@@ -80,12 +86,13 @@ export async function gateOutgoing(args: Record<string, unknown>, ctx: ToolConte
   if (taint && config?.untrustedReadLock === "refuse") {
     return refuse(`Refused: earlier in this session ${taint.tool} showed mail from ${taint.sender}, an address account "${out.account}" has never written to, and the account is configured untrustedReadLock: "refuse". Nothing can be sent from "${out.account}" for the rest of this session; restarting the MCP server clears it. No argument lifts this.`);
   }
-  if (taint) return { provider, draftsOnly, queueReason: "untrusted-read", taintedBy: `${taint.sender} via ${taint.tool}` };
-  if (config?.approval === "external") return { provider, draftsOnly, queueReason: "approval" };
-
+  const identity = config?.provider === "imap"
+    ? { accountEmail: config.email, accountId: config.accountId, imapAliases: config.selfAliases ?? [] }
+    : { accountEmail: config?.email };
   const rateLimitError = checkSendLimit(out.account);
   if (rateLimitError) return refuse(rateLimitError);
-  return { provider, draftsOnly };
+  return { provider, draftsOnly, ...identity, accountManager: ctx.accountManager, queueReason: taint ? "untrusted-read" : "approval",
+    taintedBy: taint ? `${taint.sender} via ${taint.tool}` : undefined };
 }
 
 export function isRefusal(gate: { provider: MailProvider } | ToolResult): gate is ToolResult {
@@ -93,21 +100,23 @@ export function isRefusal(gate: { provider: MailProvider } | ToolResult): gate i
 }
 
 export function attachmentSpecs(paths: string[], loaded: Attachment[] | undefined): PendingAttachment[] {
-  return (loaded ?? []).map((a, i) => ({ path: paths[i], name: a.filename, size: a.data.length }));
+  return (loaded ?? []).map((a, i) => ({ path: paths[i], name: a.filename, size: a.data.length, sha256: createHash("sha256").update(a.data).digest("hex") }));
 }
 
-// Writes the fully resolved send to the approval queue and tells the model
-// so. There is no tool that reads or approves the queue: the user does that
-// with `mailaster approve <id>` in a terminal, which is the point.
+// Both delivery paths start with the same immutable request ID.
 export function queueOutgoing(gate: OutgoingGate, spec: Omit<PendingSend, "id" | "createdAt" | "reason" | "taintedBy">): ToolResult {
-  const pending = queueSend({ ...spec, reason: gate.queueReason ?? "approval", taintedBy: gate.taintedBy });
+  if (gate.imapAliases && gate.accountEmail) imapSender(gate.accountEmail, gate.imapAliases, spec.from);
+  const pending = queueSend({ ...spec, accountEmail: gate.accountEmail, accountId: gate.accountId, from: spec.from ?? gate.accountEmail, reason: gate.queueReason ?? "approval", taintedBy: gate.taintedBy });
+  if (gate.accountManager && allowsInternalSending(gate.accountManager, pending)) {
+    return { content: [{ type: "text", text: `Prepared for authorized internal delivery. Pending id: ${pending.id}. Call submit_internal with this account and the same pending_id to send this version.` }] };
+  }
   const why = gate.queueReason === "untrusted-read"
     ? `This session read mail from ${gate.taintedBy}, an address account "${spec.account}" has never written to, so sends are held for the user's approval (untrustedReadLock).`
-    : `Account "${spec.account}" is configured approval: "external".`;
+    : `Account "${spec.account}" requires local human approval.`;
   return {
     content: [{
       type: "text",
-      text: `Queued for approval, nothing was sent. Pending id: ${pending.id}. ${why} The user must review and approve it in their own terminal with \`mailaster approve ${pending.id}\` (\`mailaster pending\` lists the queue). This cannot be done from here; tell the user the id and stop.`,
+      text: `Queued for approval, nothing was sent. Pending id: ${pending.id}. ${why} Open the independent macOS review window with \`mailaster approve ${pending.id}\` (\`mailaster pending\` lists the queue). The account owner checks the displayed version and authenticates in that window.`,
     }],
   };
 }
@@ -122,7 +131,7 @@ const attachmentsSchema = {
 const fromSchema = {
   type: "string",
   description:
-    "Sender address, e.g. 'alias@example.com' or 'Name <alias@example.com>'. Must be a verified send-as alias (Gmail) or identity (JMAP) on the account, otherwise the call fails. Defaults to the account's primary address. Use list_send_as to see the options.",
+    "Sender address, e.g. 'alias@example.com' or 'Name <alias@example.com>'. Defaults to the bound mailbox. Additional IMAP identities must appear in the account's locally configured selfAliases.",
 };
 
 const confirmNewRecipientSchema = {
@@ -140,7 +149,7 @@ const confirmExternalForwardSchema = {
 registerTool(
   {
     name: "send_email",
-    description: "Send a new email. Refuses new recipients without confirm_new_recipient, and creates a draft instead on accounts configured draftsOnly.",
+    description: "Prepare a new email. Returns a request ID and its authorized delivery path, or a saved draft on a draftsOnly account. New recipients require confirm_new_recipient.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -180,22 +189,17 @@ registerTool(
       const id = await gate.provider.createDraft(to, subject, body, options);
       return { content: [{ type: "text", text: `Account "${account}" is configured draftsOnly, so nothing was sent. Draft created for the user to review and send from their mail client. Draft ID: ${id}` }] };
     }
-    if (gate.queueReason) {
-      return queueOutgoing(gate, {
-        account, tool: "send_email", action: { kind: "send" },
-        from, to, cc, bcc, subject, body, html, attachments: attachmentSpecs(attachmentPaths, attachments),
-      });
-    }
-    const id = await gate.provider.sendMessage(to, subject, body, options);
-    recordSend(account, "send_email", [...to, ...cc, ...bcc]);
-    return { content: [{ type: "text", text: `Email sent. Message ID: ${id}` }] };
+    return queueOutgoing(gate, {
+      account, tool: "send_email", action: { kind: "send" },
+      from, to, cc, bcc, subject, body, html, attachments: attachmentSpecs(attachmentPaths, attachments),
+    });
   }
 );
 
 registerTool(
   {
     name: "reply_email",
-    description: "Reply to an email message. Extra cc/bcc addresses the account has never written to need confirm_new_recipient. On draftsOnly accounts a reply draft is created instead.",
+    description: "Reply to an email. Use save_as_draft to create an editable reply, or leave it unset to prepare a request for delivery under the local sending policy. Additional unfamiliar CC/BCC recipients require confirm_new_recipient when requesting a send.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -204,6 +208,7 @@ registerTool(
         body: { type: "string", description: "Reply body" },
         from: fromSchema,
         reply_all: { type: "boolean", description: "Reply to all recipients (default false)" },
+        save_as_draft: { type: "boolean", description: "Save an editable server draft addressed to the original reply recipients. Returns its Draft ID for reading and editing." },
         cc: { type: "array", items: { type: "string" }, description: "Additional CC recipients" },
         bcc: { type: "array", items: { type: "string" }, description: "Additional BCC recipients" },
         html: { type: "boolean", description: "Send as HTML (default false)" },
@@ -220,39 +225,35 @@ registerTool(
     const bcc = strings(args.bcc);
     const provider = await ctx.getProvider(account);
     const original = await provider.readMessage(messageId);
-    const derived = [original.replyTo || original.from, ...(args.reply_all ? [...original.to, ...original.cc] : [])].filter(Boolean);
-    const gate = await gateOutgoing(args, ctx, { account, recipients: [...derived, ...cc, ...bcc], knownRecipients: derived });
+    const config = lookupAccount(ctx, account);
+    const self = [config?.email, ...(config?.provider === "imap" ? config.selfAliases ?? [] : []), args.from as string].filter((a): a is string => !!a);
+    const targets = replyRecipients(original, args.reply_all === true, self);
+    const derived = [...targets.to, ...targets.cc];
+    const finalCc = [...targets.cc, ...cc];
+    const saveAsDraft = args.save_as_draft === true;
+    const gate = await gateOutgoing(args, ctx, { account, recipients: [...derived, ...cc, ...bcc], knownRecipients: derived, draftOnly: saveAsDraft });
     if (isRefusal(gate)) return gate;
+    if (targets.to.length + finalCc.length + bcc.length === 0) return refuse("No external reply recipients remain. Specify a recipient.");
     const attachmentPaths = strings(args.attachments);
     const attachments = loadAttachments(attachmentPaths);
     const body = stripFencing(args.body as string);
     const from = args.from as string | undefined;
     const html = args.html as boolean | undefined;
-    if (gate.draftsOnly) {
-      const id = await gate.provider.createDraft(derived, ensureReplyPrefix(stripFencing(original.subject)), body, {
+    if (saveAsDraft || gate.draftsOnly) {
+      const id = await gate.provider.createDraft(targets.to, ensureReplyPrefix(stripFencing(original.subject)), body, {
         from,
-        cc: cc.length ? cc : undefined, bcc: bcc.length ? bcc : undefined,
+        cc: finalCc.length ? finalCc : undefined, bcc: bcc.length ? bcc : undefined,
         html, inReplyTo: messageId, attachments,
       });
-      return { content: [{ type: "text", text: `Account "${account}" is configured draftsOnly, so nothing was sent. Reply draft created for the user to review and send from their mail client. Draft ID: ${id}` }] };
+      const message = gate.draftsOnly ? `Account "${account}" is configured draftsOnly. Reply draft saved.` : "Reply draft saved.";
+      return { content: [{ type: "text", text: `${message} Draft ID: ${id}` }] };
     }
-    if (gate.queueReason) {
-      return queueOutgoing(gate, {
-        account, tool: "reply_email", action: { kind: "reply", messageId, replyAll: args.reply_all === true },
-        from, to: derived, cc, bcc, subject: ensureReplyPrefix(stripFencing(original.subject)), body, html,
-        attachments: attachmentSpecs(attachmentPaths, attachments),
-      });
-    }
-    const id = await gate.provider.replyToMessage(messageId, body, {
-      from,
-      replyAll: args.reply_all as boolean | undefined,
-      cc: cc.length ? cc : undefined,
-      bcc: bcc.length ? bcc : undefined,
-      html,
-      attachments,
+    const thread = await provider.getReplyHeaders?.(messageId);
+    return queueOutgoing(gate, {
+      account, tool: "reply_email", action: { kind: "reply", messageId, replyAll: args.reply_all === true },
+      from, to: targets.to, cc: finalCc, bcc, subject: ensureReplyPrefix(stripFencing(original.subject)), body, html,
+      ...thread, attachments: attachmentSpecs(attachmentPaths, attachments),
     });
-    recordSend(account, "reply_email", [...derived, ...cc, ...bcc]);
-    return { content: [{ type: "text", text: `Reply sent. Message ID: ${id}` }] };
   }
 );
 
@@ -287,25 +288,17 @@ registerTool(
     const message = args.message ? stripFencing(args.message as string) : undefined;
     const from = args.from as string | undefined;
     const html = args.html as boolean | undefined;
+    const original = await gate.provider.readMessage(messageId);
+    const fwdBody = [message, "---------- Forwarded message ----------", original.body].filter(Boolean).join("\n\n");
+    const subject = ensureForwardPrefix(stripFencing(original.subject));
     if (gate.draftsOnly) {
-      const original = await gate.provider.readMessage(messageId);
-      const fwdBody = message
-        ? `${message}\n\n---------- Forwarded message ----------\n${original.body}`
-        : `---------- Forwarded message ----------\n${original.body}`;
-      const id = await gate.provider.createDraft(to, ensureForwardPrefix(original.subject), fwdBody, { from, html, attachments });
-      return { content: [{ type: "text", text: `Account "${account}" is configured draftsOnly, so nothing was sent. Forward draft created for the user to review and send from their mail client. Draft ID: ${id}` }] };
+      const id = await gate.provider.createDraft(to, subject, fwdBody, { from, html, attachments });
+      return { content: [{ type: "text", text: `Account "${account}" is configured draftsOnly. Forward draft ID: ${id}` }] };
     }
-    if (gate.queueReason) {
-      const original = await gate.provider.readMessage(messageId);
-      return queueOutgoing(gate, {
-        account, tool: "forward_email", action: { kind: "forward", messageId },
-        from, to, cc: [], bcc: [], subject: ensureForwardPrefix(stripFencing(original.subject)), body: message ?? "", html,
-        attachments: attachmentSpecs(attachmentPaths, attachments),
-      });
-    }
-    const id = await gate.provider.forwardMessage(messageId, to, { from, message, html, attachments });
-    recordSend(account, "forward_email", to);
-    return { content: [{ type: "text", text: `Forwarded. Message ID: ${id}` }] };
+    return queueOutgoing(gate, {
+      account, tool: "forward_email", action: { kind: "forward", messageId },
+      from, to, cc: [], bcc: [], subject, body: fwdBody, html, attachments: attachmentSpecs(attachmentPaths, attachments),
+    });
   }
 );
 

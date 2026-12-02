@@ -22,12 +22,18 @@ export interface PendingAttachment {
   path: string;
   name: string;
   size: number;
+  sha256?: string;
 }
 
 export interface PendingSend {
   id: string;
   createdAt: string;
   account: string;
+  accountEmail?: string;
+  accountId?: string;
+  schemaVersion?: number;
+  inReplyTo?: string;
+  references?: string;
   tool: string;
   reason: PendingReason;
   /** Why the lock fired, when reason is "untrusted-read". */
@@ -59,7 +65,8 @@ export function queueSend(spec: Omit<PendingSend, "id" | "createdAt">): PendingS
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);
   for (let attempt = 0; ; attempt++) {
-    const full: PendingSend = { id: randomBytes(4).toString("hex"), createdAt: new Date().toISOString(), ...spec };
+    const full: PendingSend = { id: randomBytes(4).toString("hex"), createdAt: new Date().toISOString(), schemaVersion: 2, ...spec };
+    if (existsSync(join(dir, "..", "submissions", full.id))) continue;
     const path = pendingPath(full.id);
     try {
       writeFileSync(path, JSON.stringify(full, null, 2) + "\n", { mode: 0o600, flag: "wx" });
@@ -121,7 +128,8 @@ export function removePending(id: string): boolean {
 }
 
 export function isExpired(spec: PendingSend, now: number = Date.now()): boolean {
-  return now - Date.parse(spec.createdAt) > PENDING_TTL_MS;
+  const created = Date.parse(spec.createdAt);
+  return !Number.isFinite(created) || created > now || now - created > PENDING_TTL_MS;
 }
 
 export function allRecipients(spec: PendingSend): string[] {

@@ -1,6 +1,7 @@
 # Node build output and local tools
 node_modules/
 dist/
+/artifacts/
 coverage/
 *.tsbuildinfo
 .DS_Store
@@ -9,6 +10,7 @@ coverage/
 .playwright-mcp/
 临时文件_*/
 保留中间文件_*/
+/公开测试版执行计划.md
 
 # Local accounts, credentials and runtime state
 .env

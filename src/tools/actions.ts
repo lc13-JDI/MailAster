@@ -1,8 +1,29 @@
+import { reviewDraft } from "../draft-review.js";
+import { runCli } from "../cli.js";
 import { registerTool, lookupAccount, sanitizeErrorMessage } from "./registry.js";
 import { redactTokens } from "../security/sanitize.js";
-import { noteSenders } from "../security/taint.js";
+import { isTainted, noteSenders } from "../security/taint.js";
 import { gateOutgoing, isRefusal, queueOutgoing } from "./write.js";
-import { recordSend } from "../sendlog.js";
+
+registerTool({
+  name: "submit_internal",
+  description: "Submit an existing prepared request between the three exact local mailbox bindings authorized by their owner. Reuse the same pending ID for status. External recipients require independent approval.",
+  inputSchema: { type: "object", properties: {
+    account: { type: "string", description: "Prepared request's sending account alias" },
+    pending_id: { type: "string", pattern: "^[a-f0-9]{8}$", description: "Existing pending request ID" },
+  }, required: ["account", "pending_id"] },
+}, async (args, ctx) => {
+  const account = args.account as string;
+  if (lookupAccount(ctx, account)?.untrustedReadLock && isTainted(account)) {
+    return { isError: true, content: [{ type: "text", text: "This session's untrusted-read lock requires independent review." }] };
+  }
+  const lines: string[] = [];
+  const code = await runCli(["submit-internal", account, args.pending_id as string], {
+    getProvider: async alias => ctx.getProvider(alias),
+    print: line => lines.push(line),
+  });
+  return { isError: code !== 0, content: [{ type: "text", text: lines.join("\n") }] };
+});
 
 registerTool(
   {
@@ -95,7 +116,7 @@ registerTool(
 registerTool(
   {
     name: "send_draft",
-    description: "Send an existing draft as-is. Runs the same recipient guards as send_email. For Gmail/JMAP the draft is finalised and submitted; for IMAP the message is sent via SMTP and removed from the Drafts folder.",
+    description: "Prepare this exact saved draft version. The result indicates whether to submit the request internally or ask the owner for independent review.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -114,24 +135,23 @@ registerTool(
       return { content: [{ type: "text", text: "Refused: this provider cannot report the draft's recipients, so the send guards cannot run." }], isError: true };
     }
     const recipients = await provider.getDraftRecipients(draftId);
+    if (!recipients.length) {
+      return { content: [{ type: "text", text: "This draft has no recipients. Add a To, Cc or Bcc address before requesting delivery." }], isError: true };
+    }
     const gate = await gateOutgoing(args, ctx, { account, recipients });
     if (isRefusal(gate)) return gate;
     if (gate.draftsOnly) {
       return { content: [{ type: "text", text: `Refused: account "${account}" is configured draftsOnly. The draft stays in Drafts for the user to send from their mail client.` }], isError: true };
     }
-    if (gate.queueReason) {
-      if (!provider.draftFingerprint) {
-        return { content: [{ type: "text", text: "Refused: this provider cannot fingerprint the draft, so a queued send could not be tied to what the user reviews. Use send_email with the draft's content instead." }], isError: true };
-      }
-      const fingerprint = await provider.draftFingerprint(draftId);
-      return queueOutgoing(gate, {
-        account, tool: "send_draft", action: { kind: "sendDraft", draftId, fingerprint },
-        to: recipients, cc: [], bcc: [], subject: "", body: "", attachments: [],
-      });
+    if (!provider.draftFingerprint) {
+      return { content: [{ type: "text", text: "Refused: this provider cannot fingerprint the draft. Queue a new message with its contents." }], isError: true };
     }
-    const id = await provider.sendDraft(draftId);
-    recordSend(account, "send_draft", recipients);
-    return { content: [{ type: "text", text: `Draft sent. Message ID: ${id}` }] };
+    const fingerprint = await provider.draftFingerprint(draftId);
+    const reviewed = await reviewDraft(provider, draftId);
+    return queueOutgoing(gate, {
+      account, tool: "send_draft", action: { kind: "sendDraft", draftId, fingerprint },
+      ...reviewed,
+    });
   }
 );
 

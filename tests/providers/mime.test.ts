@@ -60,8 +60,9 @@ describe("encodeAddressList", () => {
 
   it("encodes a name containing a comma rather than splitting the address", () => {
     const out = encodeAddressList('"Galea, Jean" <jean@example.com>');
-    expect(out).toContain("<jean@example.com>");
-    expect(out.split("<")).toHaveLength(2);
+    expect(out).toBe('"Galea, Jean" <jean@example.com>');
+    const zh = encodeAddressList('"陈, 明" <ming@example.com>');
+    expect(zh).toBe(`=?utf-8?B?${Buffer.from("陈, 明").toString("base64")}?= <ming@example.com>`);
   });
 
   it("does not double-encode a name that is already an encoded-word", () => {

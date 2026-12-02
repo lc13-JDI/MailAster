@@ -277,15 +277,15 @@ describe("untrustedReadLock", () => {
       configs.work = { provider: "gmail", email: "work@example.com", untrustedReadLock: "refuse" };
       await read();
       const result = await handleToolCall("send_email", { account: "work", to: ["friend@example.net"], subject: "s", body: "b" }, ctx);
-      expect(result.content[0].text).toContain("sent-1");
+      expect(result.content[0].text).toContain("Queued for approval");
     });
   });
 
   describe("approval mode", () => {
-    it("sends go through normally before any untrusted read", async () => {
+    it("requires ordinary approval before any untrusted read", async () => {
       const result = await send();
-      expect(result.content[0].text).toContain("sent-1");
-      expect(listPending()).toEqual([]);
+      expect(result.content[0].text).toContain("Queued for approval");
+      expect(listPending()[0].reason).toBe("approval");
     });
 
     it("once tainted, every send is queued even though approval is not set", async () => {
@@ -340,7 +340,7 @@ describe("untrustedReadLock", () => {
       await read();
       expect((await send()).isError).toBe(true);
       clearTaint();
-      expect((await send()).content[0].text).toContain("sent-1");
+      expect((await send()).content[0].text).toContain("Queued for approval");
     });
   });
 

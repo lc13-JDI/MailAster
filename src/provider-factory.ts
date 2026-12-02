@@ -2,12 +2,8 @@ import type { AccountConfig } from "./accounts.js";
 import type { MailProvider } from "./providers/interface.js";
 import { GmailProvider } from "./providers/gmail.js";
 import { getGmailClient } from "./auth/gmail-oauth.js";
-import { redactTokens } from "./security/sanitize.js";
-
-export interface ProviderHooks {
-  /** IMAP connections time out after ~30 min idle and emit `close`; the server uses this to evict its cache. */
-  onImapClose?: () => void;
-}
+import { createProvider as boundImapProvider, type ProviderHooks } from "./auth/bound-provider.js";
+export { createImapProvider, type ProviderHooks } from "./auth/bound-provider.js";
 
 // Builds a connected provider for one account. Shared by the MCP server and
 // the approve CLI so both send through exactly the same code.
@@ -18,43 +14,7 @@ export async function createProvider(alias: string, config: AccountConfig, confi
   }
 
   if (config.provider === "imap") {
-    // Dynamic imports to avoid loading IMAP deps for Gmail-only users
-    const { ImapFlow } = await import("imapflow");
-    const { createTransport } = await import("nodemailer");
-    const { decryptCredentials } = await import("./auth/imap-auth.js");
-
-    const passphrase = process.env.MAILASTER_PASSPHRASE;
-    if (!passphrase) {
-      throw new Error(`IMAP account "${alias}" requires MAILASTER_PASSPHRASE to decrypt credentials. Set it in your MCP server environment.`);
-    }
-    const creds = decryptCredentials(configDir, alias, passphrase);
-
-    const imap = new ImapFlow({
-      host: config.host,
-      port: config.port,
-      secure: true,
-      tls: { rejectUnauthorized: true },
-      auth: { user: creds.username, pass: creds.password },
-      logger: false,
-    });
-    await imap.connect();
-
-    imap.on("close", () => { hooks.onImapClose?.(); });
-    imap.on("error", (err: any) => {
-      console.error(`IMAP error on "${alias}":`, redactTokens(String(err?.message ?? err)));
-    });
-
-    const smtp = createTransport({
-      host: config.smtpHost,
-      port: config.smtpPort,
-      secure: config.smtpPort === 465,
-      requireTLS: true,
-      tls: { rejectUnauthorized: true },
-      auth: { user: creds.username, pass: creds.password },
-    });
-
-    const { ImapProvider } = await import("./providers/imap.js");
-    return new ImapProvider(imap, smtp, config.email);
+    return boundImapProvider(alias, config, configDir, hooks);
   }
 
   if (config.provider === "jmap") {

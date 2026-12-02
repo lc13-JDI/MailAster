@@ -2,7 +2,6 @@ import { Readable } from "node:stream";
 import { registerTool } from "./registry.js";
 import { stripFencing } from "../security/sanitize.js";
 import { gateOutgoing, isRefusal, queueOutgoing } from "./write.js";
-import { recordSend } from "../sendlog.js";
 import { buildEmailBuffer, shouldUseMediaUpload, type GmailEncodeOptions, type GmailProvider } from "../providers/gmail.js";
 import { loadAttachments } from "../security/attachment-loader.js";
 import type { SenderAuth } from "../providers/interface.js";
@@ -166,12 +165,7 @@ registerTool(
       const id = await gate.provider.createDraft(to, subject, body);
       return { content: [{ type: "text", text: `Account "${account}" is configured draftsOnly, so nothing was sent. Draft created from the template. Draft ID: ${id}` }] };
     }
-    if (gate.queueReason) {
-      return queueOutgoing(gate, { account, tool: "send_template", action: { kind: "send" }, to, cc: [], bcc: [], subject, body, attachments: [] });
-    }
-    const id = await gate.provider.sendMessage(to, subject, body);
-    recordSend(account, "send_template", to);
-    return { content: [{ type: "text", text: `Sent from template. Message ID: ${id}` }] };
+    return queueOutgoing(gate, { account, tool: "send_template", action: { kind: "send" }, to, cc: [], bcc: [], subject, body, attachments: [] });
   }, "templates"
 );
 
@@ -273,7 +267,7 @@ registerTool(
 registerTool(
   {
     name: "update_draft",
-    description: "Replace the contents of an existing Gmail draft. The draft's thread association is preserved automatically.",
+    description: "Replace the full contents and attachments of a draft. Use the returned draft ID for subsequent edits and sending.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -298,7 +292,22 @@ registerTool(
     },
   },
   async (args, ctx) => {
-    const provider = await ctx.getProvider(args.account as string);
+    const to = args.to as string[];
+    const cc = args.cc as string[] | undefined;
+    const bcc = args.bcc as string[] | undefined;
+    const gate = await gateOutgoing(args, ctx, {
+      account: args.account as string, recipients: [...to, ...(cc ?? []), ...(bcc ?? [])], draftOnly: true,
+    });
+    if (isRefusal(gate)) return gate;
+    const provider = gate.provider;
+    if (provider.updateDraft) {
+      const id = await provider.updateDraft(args.draft_id as string, to,
+        stripFencing(args.subject as string), stripFencing(args.body as string), {
+          from: args.from as string | undefined, cc, bcc, html: args.html as boolean | undefined,
+          attachments: loadAttachments(args.attachments as string[] | undefined),
+        });
+      return { content: [{ type: "text", text: `Draft updated. Draft ID: ${id}` }] };
+    }
     const gmail = getGmailApi(provider);
     if (args.from) await (provider as GmailProvider).assertCanSendAs(args.from as string);
     const existing = await gmail.users.drafts.get({ userId: "me", id: args.draft_id as string, format: "metadata" });

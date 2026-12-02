@@ -25,7 +25,7 @@ describe("MAILASTER_PROFILE", () => {
   it("defaults to full when unset, empty or 'full'", () => {
     delete process.env.MAILASTER_PROFILE;
     expect(activeProfile()).toBe("full");
-    expect(names()).toHaveLength(49);
+    expect(names()).toHaveLength(Object.keys(TOOL_ANNOTATIONS).length);
     process.env.MAILASTER_PROFILE = "";
     expect(activeProfile()).toBe("full");
     process.env.MAILASTER_PROFILE = " Full ";
@@ -50,7 +50,7 @@ describe("MAILASTER_PROFILE", () => {
   it("draft lists everything except the tools that can make mail leave", () => {
     process.env.MAILASTER_PROFILE = "draft";
     const listed = names();
-    expect(listed).toHaveLength(49 - DRAFT_PROFILE_EXCLUDED.size);
+    expect(listed).toHaveLength(Object.keys(TOOL_ANNOTATIONS).length - DRAFT_PROFILE_EXCLUDED.size);
     for (const excluded of DRAFT_PROFILE_EXCLUDED) expect(listed, excluded).not.toContain(excluded);
     expect(listed).toContain("create_draft");
     expect(listed).toContain("update_draft");
@@ -61,7 +61,7 @@ describe("MAILASTER_PROFILE", () => {
   it("the draft exclusion list is the one the README documents", () => {
     expect([...DRAFT_PROFILE_EXCLUDED].sort()).toEqual([
       "bulk_unsubscribe", "create_filter", "forward_email", "reply_email", "send_draft", "send_email",
-      "send_template", "set_signature", "set_vacation", "unsubscribe",
+      "send_template", "set_signature", "set_vacation", "submit_internal", "unsubscribe",
       "authenticate", "reauth", "remove_account",
     ].sort());
   });

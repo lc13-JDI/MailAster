@@ -1,3 +1,7 @@
+import type { SearchFilters, SearchPage } from "./search-page.js";
+import type { PreparedDelivery, SmtpResult } from "./delivery.js";
+import type { ArchiveIdentity, SentArchiveReport } from "./sent-diagnostics.js";
+import type { DraftPairReport } from "./draft-diagnostics.js";
 /** What the receiving server recorded about a message's origin. Backs the untrusted-read lock. */
 export interface SenderAuth {
   /** Authentication-Results header values, topmost (the receiving server's) first. */
@@ -12,6 +16,10 @@ export interface EmailSummary {
   subject: string;
   snippet: string;
   date: string;
+  /** Sender-supplied Date header, distinct from IMAP INTERNALDATE. */
+  headerDate?: string;
+  /** IMAP \\Seen at the time of the flags lookup. Omitted if unavailable. */
+  isRead?: boolean;
   labels: string[];
   hasAttachments: boolean;
   /** Absent when the provider could not say, which the lock treats as unauthenticated. */
@@ -19,12 +27,21 @@ export interface EmailSummary {
 }
 
 export interface EmailMessage extends EmailSummary {
+  /** IMAP INTERNALDATE, expressed in UTC. */
+  receivedAt?: string;
+  fromAddresses?: string[];
+  /** RFC message identifiers carried in the message headers. `id` is the local lookup handle. */
+  rfcMessageId?: string;
+  inReplyTo?: string;
+  references?: string;
   body: string;
   /** True when `body` is the HTML part (no text/plain part was available). */
   bodyIsHtml?: boolean;
   cc: string[];
   bcc: string[];
   replyTo?: string;
+  /** Individually parsed mailboxes when the provider supplies a structured Reply-To envelope. */
+  replyToAddresses?: string[];
   attachments: AttachmentInfo[];
 }
 
@@ -129,6 +146,8 @@ export interface MailProvider {
   readonly type: string;
   readonly capabilities: ProviderCapabilities;
 
+  close?(): void;
+  searchPage?(filters: SearchFilters): Promise<SearchPage>;
   searchMessages(query: string, maxResults?: number, folder?: string): Promise<EmailSummary[]>;
   findMessageIds(query: string, folder?: string, maxResults?: number): Promise<string[]>;
   readMessage(messageId: string): Promise<EmailMessage>;
@@ -137,6 +156,10 @@ export interface MailProvider {
   replyToMessage(messageId: string, body: string, options?: ReplyOptions): Promise<string>;
   forwardMessage(messageId: string, to: string[], options?: ForwardOptions): Promise<string>;
   createDraft(to: string[], subject: string, body: string, options?: DraftOptions): Promise<string>;
+  updateDraft?(draftId: string, to: string[], subject: string, body: string, options?: DraftOptions): Promise<string>;
+  readDraftSource?(draftId: string): Promise<Buffer>;
+  checkDraftPair?(olderId: string, newerId: string): Promise<DraftPairReport>;
+  removeDraftVersion?(draftId: string, expectedFingerprint?: string): Promise<void>;
   trashMessages(messageIds: string[]): Promise<void>;
 
   listLabels(): Promise<Label[]>;
@@ -145,7 +168,7 @@ export interface MailProvider {
   modifyLabels(messageId: string, add: string[], remove: string[]): Promise<void>;
   batchModifyLabels(messageIds: string[], add: string[], remove: string[]): Promise<void>;
 
-  downloadAttachment(messageId: string, attachmentId: string): Promise<{ filename: string; data: Buffer; mimeType: string }>;
+  downloadAttachment(messageId: string, attachmentId: string): Promise<{ filename: string; data: Buffer; mimeType: string; partId?: string; messageKey?: string }>;
   inboxSummary(): Promise<{ total: number; unread: number; recent: EmailSummary[] }>;
 
   markRead(messageId: string, read: boolean): Promise<void>;
@@ -153,6 +176,10 @@ export interface MailProvider {
   archiveMessage(messageId: string): Promise<void>;
   listDrafts(maxResults?: number): Promise<DraftSummary[]>;
   sendDraft(draftId: string): Promise<string>;
+  getReplyHeaders?(messageId: string): Promise<{ inReplyTo?: string; references?: string }>;
+  submitPrepared?(message: PreparedDelivery): Promise<SmtpResult>;
+  inspectArchive?(identity: ArchiveIdentity, candidate?: string): Promise<SentArchiveReport>;
+  archiveDelivery?(message: PreparedDelivery, mode: "server" | "append"): Promise<boolean>;
   countUnreadByLabel(): Promise<UnreadCount[]>;
   exportMessage(messageId: string): Promise<ExportedMessage>;
   messagesSince(since: string, folder?: string, maxResults?: number): Promise<EmailSummary[]>;

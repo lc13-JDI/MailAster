@@ -9,10 +9,12 @@ import "../../src/tools/actions.js";
 let logDir: string;
 beforeEach(() => {
   logDir = mkdtempSync(join(tmpdir(), "mbx-actions-"));
-  process.env.MAILASTER_LOG_DIR = logDir;
+  process.env.MAILASTER_CONFIG_DIR = logDir;
+    process.env.MAILASTER_LOG_DIR = logDir;
 });
 afterEach(() => {
-  delete process.env.MAILASTER_LOG_DIR;
+  delete process.env.MAILASTER_CONFIG_DIR;
+    delete process.env.MAILASTER_LOG_DIR;
   rmSync(logDir, { recursive: true, force: true });
 });
 
@@ -28,6 +30,8 @@ function createMockProvider(overrides: Partial<MailProvider> = {}): MailProvider
     archiveMessage: vi.fn().mockResolvedValue(undefined),
     listDrafts: vi.fn().mockResolvedValue([]),
     sendDraft: vi.fn().mockResolvedValue("sent-id-1"),
+    draftFingerprint: vi.fn().mockResolvedValue("fingerprint"),
+    readMessage: vi.fn().mockResolvedValue({ from: "me@example.com", to: ["known@example.com"], cc: [], bcc: [], subject: "review", body: "test draft", attachments: [] }),
     getDraftRecipients: vi.fn().mockResolvedValue(["known@example.com"]),
     hasCorrespondedWith: vi.fn().mockResolvedValue(true),
     countUnreadByLabel: vi.fn().mockResolvedValue([]),
@@ -84,10 +88,10 @@ describe("action tools", () => {
     expect(r.content[0].text).toContain("Hello");
   });
 
-  it("send_draft returns the sent message id", async () => {
+  it("send_draft queues the reviewed draft", async () => {
     const r = await handleToolCall("send_draft", { account: "personal", draft_id: "d1" }, ctx);
-    expect(provider.sendDraft).toHaveBeenCalledWith("d1");
-    expect(r.content[0].text).toContain("sent-id-1");
+    expect(provider.sendDraft).not.toHaveBeenCalled();
+    expect(r.content[0].text).toContain("Queued for approval");
   });
 
   it("send_draft refuses a draft addressed to a never-seen recipient without confirmation", async () => {
@@ -98,7 +102,7 @@ describe("action tools", () => {
     expect(provider.sendDraft).not.toHaveBeenCalled();
     const ok = await handleToolCall("send_draft", { account: "personal", draft_id: "d1", confirm_new_recipient: true }, ctx);
     expect(ok.isError).toBeUndefined();
-    expect(provider.sendDraft).toHaveBeenCalledWith("d1");
+    expect(provider.sendDraft).not.toHaveBeenCalled();
   });
 
   it("send_draft refuses on a draftsOnly account", async () => {
@@ -113,6 +117,15 @@ describe("action tools", () => {
     delete (provider as any).getDraftRecipients;
     const r = await handleToolCall("send_draft", { account: "personal", draft_id: "d1" }, ctx);
     expect(r.isError).toBe(true);
+    expect(provider.sendDraft).not.toHaveBeenCalled();
+  });
+
+  it("does not queue a draft when all three stored recipient fields are empty", async () => {
+    vi.mocked(provider.getDraftRecipients!).mockResolvedValue([]);
+    const r = await handleToolCall("send_draft", { account: "personal", draft_id: "d1" }, ctx);
+    expect(r.isError).toBe(true);
+    expect(r.content[0].text).toContain("no recipients");
+    expect(provider.draftFingerprint).not.toHaveBeenCalled();
     expect(provider.sendDraft).not.toHaveBeenCalled();
   });
 

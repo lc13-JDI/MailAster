@@ -42,13 +42,14 @@ const LOCAL_WRITE: ToolAnnotations = { readOnlyHint: false, destructiveHint: fal
 // new tool cannot ship without saying whether it writes. readOnlyHint also
 // drives the per-account read-only mode.
 export const TOOL_ANNOTATIONS: Record<string, ToolAnnotations> = {
-  list_accounts: READ,
+  list_accounts: READ, check_account: READ,
   authenticate: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   reauth: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   remove_account: DELETE,
   search_emails: READ, multi_account_search: READ, read_email: READ, read_thread: READ,
   inbox_summary: READ, emails_since: READ, count_unread_by_label: READ,
   send_email: SEND, reply_email: SEND, forward_email: SEND, send_draft: SEND, send_template: SEND,
+  submit_internal: { ...SEND, idempotentHint: true },
   create_draft: CREATE, update_draft: UPDATE, delete_draft: DELETE, list_drafts: READ,
   mark_read: UPDATE, star_email: UPDATE, archive_email: UPDATE,
   modify_email: UPDATE, batch_modify_emails: UPDATE,
@@ -85,9 +86,10 @@ export function registerTool(
 // search/read/send/draft flow — in real usage it accounts for the vast
 // majority of calls, and trimming to it cuts the schema payload roughly in half.
 export const TOOL_GROUPS: Record<string, string> = {
-  list_accounts: "core", authenticate: "core", reauth: "core", remove_account: "core",
+  list_accounts: "core", check_account: "core", authenticate: "core", reauth: "core", remove_account: "core",
   search_emails: "core", multi_account_search: "core", read_email: "core", read_thread: "core",
   send_email: "core", reply_email: "core", forward_email: "core",
+  submit_internal: "core",
   create_draft: "core", list_drafts: "core", send_draft: "core", update_draft: "core", delete_draft: "core",
   inbox_summary: "core", emails_since: "core", mark_read: "core",
   list_labels: "organize", create_label: "organize", delete_label: "organize",
@@ -123,7 +125,7 @@ function isToolEnabled(name: string): boolean {
 export type ToolProfile = "full" | "draft" | "read";
 
 export const DRAFT_PROFILE_EXCLUDED = new Set([
-  "send_email", "reply_email", "forward_email", "send_draft", "send_template",
+  "send_email", "reply_email", "forward_email", "send_draft", "send_template", "submit_internal",
   "create_filter", "set_vacation", "set_signature", "unsubscribe", "bulk_unsubscribe",
   "authenticate", "reauth", "remove_account",
 ]);

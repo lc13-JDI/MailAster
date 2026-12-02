@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ImapProvider } from "../../src/providers/imap.js";
+import { encodeImapId } from "../../src/providers/imap-id.js";
 
 function createMockImapClient() {
+  const mailbox = { path: "Drafts", exists: 0, unseen: 0, uidValidity: 828n, uidNext: 400 };
   return {
     connect: vi.fn(),
     logout: vi.fn(),
@@ -17,12 +19,26 @@ function createMockImapClient() {
     mailboxCreate: vi.fn(),
     mailboxDelete: vi.fn(),
     list: vi.fn(),
-    mailboxOpen: vi.fn(),
-    append: vi.fn(),
+    mailboxOpen: vi.fn().mockResolvedValue(mailbox),
+    append: vi.fn().mockResolvedValue({ uid: 1, uidValidity: 828n }),
+    capabilities: new Map([["UIDPLUS", true]]),
     getMailboxLock: vi.fn().mockResolvedValue({ release: vi.fn() }),
     on: vi.fn(),
-    mailbox: { exists: 0, unseen: 0 },
+    off: vi.fn(),
+    mailbox,
   };
+}
+
+function revisionPages(imap: ReturnType<typeof createMockImapClient>, root: number, ...states: number[][]) {
+  imap.mailbox.exists = 4;
+  imap.fetchAll.mockImplementation(async () => {
+    const active = states.length > 1 ? states.shift()! : states[0];
+    return Array.from({ length: 4 }, (_, i) => {
+      const uid = active[i] ?? 200 + i;
+      const marker = active.includes(uid) && uid !== root ? `X-MailAster-Draft-Root: <uid.${root}>\r\n` : "";
+      return { uid, seq: i + 1, flags: new Set(), headers: Buffer.from(marker + "Subject: fixture\r\n\r\n") };
+    });
+  });
 }
 
 function createMockTransport() {
@@ -48,6 +64,263 @@ describe("ImapProvider", () => {
     expect(provider.capabilities.filters).toBe(false);
     expect(provider.capabilities.attachments).toBe(true);
     expect(provider.capabilities.inboxSummary).toBe(true);
+  });
+
+  it("keeps a material's original author addresses, Date, server receipt time and RFC thread identifiers separate", async () => {
+    mockImap.fetchAll.mockResolvedValue([{ uid: 23, internalDate: new Date("2026-11-02T01:00:00Z"),
+      envelope: { from: [{ name: "Lin", address: "lin+materials@example.com" }, { address: "coauthor@example.com" }],
+        date: new Date("2026-11-01T14:00:00Z"), messageId: "<revision2@example.com>", inReplyTo: "<revision1@example.com>" },
+      headers: Buffer.from("Date: Sun, 1 Nov 2026 22:00:00 +0800\r\nReferences: <brief@example.com>\r\n <revision1@example.com>\r\n\r\n"),
+      bodyStructure: { type: "application/pdf" } }]);
+    const read = await provider.readMessage("INBOX:23");
+    expect(read).toMatchObject({ id: "INBOX:23", fromAddresses: ["lin+materials@example.com", "coauthor@example.com"],
+      headerDate: "Sun, 1 Nov 2026 22:00:00 +0800", receivedAt: "2026-11-02T01:00:00.000Z", rfcMessageId: "<revision2@example.com>",
+      inReplyTo: "<revision1@example.com>", references: "<brief@example.com> <revision1@example.com>" });
+    expect(mockImap.fetchAll).toHaveBeenCalledOnce();
+    expect(mockImap.fetchAll).toHaveBeenCalledWith([23], expect.objectContaining({ internalDate: true, headers: expect.arrayContaining(["date", "references"]) }), { uid: true });
+  });
+
+  it.each([undefined, "<server-placeholder@example.com>"])("reads the stored In-Reply-To when the IMAP envelope reports %s", async inReplyTo => {
+    mockImap.fetchAll.mockResolvedValue([{ uid: 23, seq: 1, flags: new Set(),
+      envelope: { messageId: "<revision@example.com>", inReplyTo },
+      headers: Buffer.from("In-Reply-To:\r\n <initial@example.com>\r\nReferences: <initial@example.com>\r\n\r\n"),
+      bodyStructure: { type: "application/pdf" } }]);
+    const result = await provider.readMessage("INBOX:23");
+    expect(result.inReplyTo).toBe("<initial@example.com>");
+    expect(mockImap.fetchAll).toHaveBeenCalledWith([23], expect.objectContaining({
+      headers: expect.arrayContaining(["in-reply-to"]),
+    }), { uid: true });
+  });
+
+  it.each([
+    ["=?UTF-8?B?PGluaXRpYWxAZXhhbXBsZS5jb20+?=", "<initial@example.com>"],
+    ["=?us-ascii?Q?=3Cinitial=40?= =?us-ascii?Q?example.com=3E?=", "<initial@example.com>"],
+    ["=?us-ascii?Q?=3Cx=40example.com=3E=0D=0AOther:_value?=", "=?us-ascii?Q?=3Cx=40example.com=3E=0D=0AOther:_value?="],
+  ])("decodes a MIME-encoded parent identifier only when it contains one whole identifier", async (supplied, expected) => {
+    mockImap.fetchAll.mockResolvedValue([{ uid: 23, seq: 1, flags: new Set(),
+      envelope: { inReplyTo: supplied }, bodyStructure: { type: "application/pdf" } }]);
+    expect((await provider.readMessage("INBOX:23")).inReplyTo).toBe(expected);
+  });
+
+  it("checks two scoped drafts in a single read-only lock, emitting only structural observations", async () => {
+    const id = (uid: number) => encodeImapId("test@example.com", "Drafts", "828", uid, true);
+    const generated = "Message-ID: <d19369fb-787f-4420-b3cd-253470ccbba4@mailaster.local>";
+    const raw = (uid: number) => Buffer.from((uid === 1 ? [generated] : [
+      "Received: local-private-trace", "Message-ID: <replacement@example.com>", generated, "X-MailAster-Draft-Root: <uid.1>",
+    ]).concat(["Subject: private subject", "From: test@example.com", "", "sensitive body", "", ""]).join("\r\n"));
+    Object.assign(mockImap.mailbox, { readOnly: true });
+    mockImap.fetchOne.mockImplementation(async (uid, query) => {
+      if (query.bodyStructure) return { uid, bodyStructure: { childNodes: uid === 1 ? [] : [{ part: "2", type: "application/octet-stream", disposition: "attachment", size: 4 }] } };
+      if (query.bodyParts) return { uid, bodyParts: new Map([["2", Buffer.from(typeof query.bodyParts[0] === "string" ? "abcd\r\n" : "abcd\r")]]) };
+      return { uid, source: raw(uid), flags: new Set(), envelope: { from: [{ address: "test@example.com" }] } };
+    });
+    mockImap.search.mockResolvedValueOnce([1]).mockResolvedValueOnce([]);
+    const result = await provider.checkDraftPair(id(1), id(2));
+    expect(result).toMatchObject({ sameRoot: true, older: { stable: true, rootMarker: "absent" },
+      newer: { stable: true, rootMarker: "valid", lineEndings: "crlf", trailingLineBreaks: 2, messageIdCount: 2, mailasterMessageId: true, leadingHeaders: true, traceHeaders: true, fromMatchesAccount: true,
+        attachmentPartTwo: { status: "sampled", declared: 4, whole: 6, partial: 5 } },
+      versionSearch: { status: "ok", older: true, newer: false, others: false } });
+    expect(JSON.stringify(result)).not.toMatch(/example\.com|mailaster\.local|private|sensitive|d19369fb/);
+    expect(mockImap.getMailboxLock).toHaveBeenCalledExactlyOnceWith("Drafts", { readOnly: true });
+    expect(mockImap.fetchOne.mock.calls.every(([uid, query, opts]) => [1, 2].includes(uid) && (query.source || query.bodyStructure || query.bodyParts) && opts.uid)).toBe(true);
+    expect(mockImap.messageDelete).not.toHaveBeenCalled();
+    expect(mockImap.append).not.toHaveBeenCalled();
+    expect(mockTransport.sendMail).not.toHaveBeenCalled();
+  });
+
+  it("refuses unscoped pairs, another folder or UIDVALIDITY and failed read-only selection before fetching", async () => {
+    const id = (uid: number, folder = "Drafts", owner = "test@example.com", validity = "828") => encodeImapId(owner, folder, validity, uid, true);
+    for (const other of ["Drafts:2", id(2, "Drafts", "other"), id(2, "INBOX"), id(2, "Drafts", "test@example.com", "42"), id(1)]) {
+      await expect(provider.checkDraftPair(id(1), other)).rejects.toThrow();
+    }
+    await expect(provider.checkDraftPair(id(1, "INBOX"), id(2, "INBOX"))).rejects.toThrow();
+    await expect(provider.checkDraftPair(id(1), id(2))).rejects.toThrow();
+    expect(mockImap.fetchOne).not.toHaveBeenCalled();
+  });
+
+  it("reads a newly created draft directly by its returned id after reconnecting", async () => {
+    mockImap.list.mockResolvedValue([{ path: "草稿箱", specialUse: "\\Drafts" }]);
+    Object.assign(mockImap.mailbox, { uidValidity: 828n, path: "草稿箱" });
+    mockImap.append.mockResolvedValue({ uid: 29, uidValidity: 828n });
+    mockImap.fetchAll.mockResolvedValue([{
+      uid: 29, envelope: { subject: "报销草稿" }, bodyStructure: { childNodes: [] },
+    }]);
+    mockImap.fetchOne.mockResolvedValue({ uid: 29, headers: Buffer.from("To: a@example.com\r\n\r\n") });
+    const id = await provider.createDraft(["a@example.com"], "报销草稿", "正文");
+    const fresh = new ImapProvider(mockImap as any, mockTransport as any, "test@example.com");
+    expect((await fresh.readMessage(id)).subject).toBe("报销草稿");
+    expect(mockImap.getMailboxLock).toHaveBeenLastCalledWith("草稿箱");
+  });
+
+  it("uses an exact unique Message-ID when ImapFlow inferred a UID without APPENDUID", async () => {
+    mockImap.append.mockResolvedValue({ uid: 99 });
+    mockImap.search.mockResolvedValue([37]);
+    mockImap.fetchOne.mockImplementation(async () => ({
+      uid: 37, headers: Buffer.from("To: \r\n\r\n"),
+      envelope: { messageId: /^Message-ID: (.+)$/m.exec(mockImap.append.mock.calls[0][1].toString())![1].trim() },
+      bodyStructure: { childNodes: [] },
+    }));
+    const id = await provider.createDraft([], "notes", "text");
+    mockImap.fetchAll.mockResolvedValue([{ uid: 37, envelope: {}, bodyStructure: { childNodes: [] } }]);
+    await provider.readMessage(id);
+    expect(mockImap.fetchAll).toHaveBeenLastCalledWith([37], expect.anything(), { uid: true });
+    mockImap.search.mockResolvedValue([37, 99]);
+    await expect(provider.createDraft([], "", "")).rejects.toThrow(/uniquely/);
+    mockImap.search.mockResolvedValue([37]);
+    await expect(provider.createDraft([], "", "")).rejects.toThrow(/verify/);
+  });
+
+  it("checks the account and UIDVALIDITY before fetching, including attachment and legacy IDs", async () => {
+    const a = new ImapProvider(mockImap as any, mockTransport as any, "a@example.com", "account-a");
+    const b = new ImapProvider(mockImap as any, mockTransport as any, "a@example.com", "account-b");
+    const id = await a.createDraft([], "", "first");
+    await expect(b.readMessage(id)).rejects.toThrow(/another account/);
+    await expect(a.readMessage("Drafts:1")).rejects.toThrow(/list drafts again/);
+    mockImap.mailbox.uidValidity = 933n;
+    await expect(a.downloadAttachment(id, "2")).rejects.toThrow(/UIDVALIDITY/);
+    await expect(a.removeDraftVersion(id)).rejects.toThrow(/UIDVALIDITY/);
+    expect(mockImap.fetchOne).not.toHaveBeenCalled();
+    expect(mockImap.messageDelete).not.toHaveBeenCalled();
+  });
+
+  it("rejects a draft whose folder lost its Drafts role after the id was issued", async () => {
+    const id = await provider.createDraft([], "", "");
+    mockImap.list.mockResolvedValue([{ path: "归档/草稿", specialUse: "\\Drafts" }]);
+    await expect(provider.updateDraft(id, [], "", "")).rejects.toThrow(/not in the Drafts folder/);
+    expect(mockImap.append).toHaveBeenCalledTimes(1);
+  });
+
+  it("verifies replacement bytes and siblings before deleting the old UID", async () => {
+    const id = await provider.createDraft([], "", "first");
+    mockImap.append.mockResolvedValue({ uid: 2, uidValidity: 828n });
+    mockImap.fetchOne.mockImplementation(async (uid) => ({
+      uid, source: uid === 1 ? Buffer.from("Subject: original\r\nIn-Reply-To: <p@example.com>\r\nReferences: <p@example.com>\r\n\r\nfirst") : mockImap.append.mock.calls[1][1],
+      headers: Buffer.from("In-Reply-To: <p@example.com>\r\nReferences: <p@example.com>\r\n"),
+    }));
+    revisionPages(mockImap, 1, [1], [1, 2], [2]);
+    mockImap.messageDelete.mockResolvedValue(true);
+    const file = { filename: "报销.pdf", mimeType: "application/pdf", data: Buffer.from("A") };
+    const next = await provider.updateDraft(id, [], "", "finished", { attachments: [file, { ...file, data: Buffer.from("B") }] });
+    expect(next).not.toBe(id);
+    expect(mockImap.messageDelete).toHaveBeenCalledWith(1, { uid: true });
+    const raw = mockImap.append.mock.calls[1][1].toString();
+    expect(raw).toContain("X-MailAster-Draft-Root: <uid.1>");
+    expect(raw).toContain("In-Reply-To: <p@example.com>");
+    expect(raw).toContain("QQ==");
+    expect(raw).toContain("Qg==");
+    mockImap.fetchOne.mockResolvedValue(false);
+    await expect(provider.updateDraft(id, [], "", "stale")).rejects.toThrow(/no longer available/);
+    expect(mockImap.append).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses a concurrent revision, a mismatched readback and a failed cleanup", async () => {
+    const id = await provider.createDraft([], "", "first");
+    mockImap.append.mockResolvedValue({ uid: 2, uidValidity: 828n });
+    mockImap.fetchOne.mockImplementation(async (uid) => ({
+      uid, source: uid === 1 ? Buffer.from("Subject: original\r\n\r\nfirst") : mockImap.append.mock.lastCall![1],
+    }));
+    revisionPages(mockImap, 1, [1], [1, 2, 3]);
+    await expect(provider.updateDraft(id, [], "", "second")).rejects.toThrow(/conflicting/);
+    expect(mockImap.messageDelete).not.toHaveBeenCalled();
+    revisionPages(mockImap, 1, [1]);
+    mockImap.fetchOne.mockResolvedValueOnce({ uid: 1, source: Buffer.from("Subject: original\r\n\r\nfirst") }).mockResolvedValueOnce({ source: Buffer.from("bad") });
+    await expect(provider.updateDraft(id, [], "", "second")).rejects.toThrow(/verified/);
+    expect(mockImap.messageDelete).not.toHaveBeenCalled();
+    revisionPages(mockImap, 1, [1], [1, 2], [1, 2]);
+    mockImap.messageDelete.mockResolvedValue(false);
+    await expect(provider.updateDraft(id, [], "", "third")).rejects.toThrow(/cleanup failed/);
+    await expect(provider.readDraftSource(id)).rejects.toThrow(/conflicting/);
+    expect(mockTransport.sendMail).not.toHaveBeenCalled();
+  });
+
+  it("avoids mailbox-wide EXPUNGE when neither UIDPLUS nor MOVE is available", async () => {
+    const id = await provider.createDraft([], "", "first");
+    mockImap.capabilities.clear();
+    await expect(provider.removeDraftVersion(id)).rejects.toThrow(/individually/);
+    expect(mockImap.messageDelete).not.toHaveBeenCalled();
+  });
+
+  it.each([[1, "\\deleted"], [2, "\\Draft"]] as const)("rejects the source FETCH for UID %s with flag %s before the version scan", async (uid, flag) => {
+    const id = encodeImapId("test@example.com", "Drafts", "828", 1, true);
+    revisionPages(mockImap, 1, [1]);
+    mockImap.fetchOne.mockResolvedValue({ uid, flags: new Set([flag]), source: Buffer.from("Subject: fixture\r\n\r\nbody") });
+    await expect(provider.readDraftSource(id)).rejects.toThrow(/no longer available/);
+    expect(mockImap.fetchOne).toHaveBeenCalledWith(1, { uid: true, source: true, flags: true }, { uid: true });
+    expect(mockImap.fetchAll).not.toHaveBeenCalled();
+  });
+
+  it("reads complete revision pages back to the root, excludes deleted copies, and catches a live sibling across pages", async () => {
+    const id = encodeImapId("test@example.com", "草稿箱", "828", 6, true);
+    mockImap.list.mockResolvedValue([{ path: "草稿箱", specialUse: "\\Drafts" }]);
+    const marker = Buffer.from("X-MailAster-Draft-Root: <uid.5>\r\n\r\n");
+    mockImap.fetchOne.mockImplementation(async (seq, query) => query.source
+      ? { uid: 6, headers: marker, source: Buffer.concat([marker, Buffer.from("changed")]) } : { uid: seq, seq });
+    mockImap.mailbox.exists = 260;
+    let siblingDeleted = true;
+    mockImap.fetchAll.mockImplementation(async (range, query) => {
+      expect(query).toEqual({ uid: true, flags: true, headers: true });
+      const [start, end] = range.split(":").map(Number);
+      return Array.from({ length: end - start + 1 }, (_, index) => {
+        const uid = start + index;
+        return { seq: uid, uid, flags: new Set(uid === 5 ? ["\\Deleted"] : uid === 210 && siblingDeleted ? ["\\dElEtEd"] : []),
+          headers: [6, 210].includes(uid) ? marker : Buffer.from("Subject: other\r\n\r\n") };
+      });
+    });
+    await expect(provider.readDraftSource(id)).resolves.toBeInstanceOf(Buffer);
+    expect(mockImap.fetchAll.mock.calls.map(call => call[0])).toEqual(["133:260", "5:132"]);
+    siblingDeleted = false;
+    await expect(provider.updateDraft(id, [], "", "stale")).rejects.toThrow(/extra active version/);
+    expect(mockImap.append).not.toHaveBeenCalled();
+    expect(mockImap.search).not.toHaveBeenCalled();
+  });
+
+  it("refuses incomplete pages, malformed or duplicated root fields, and mailbox changes during a scan", async () => {
+    const id = encodeImapId("test@example.com", "Drafts", "828", 1, true);
+    mockImap.fetchOne.mockResolvedValue({ uid: 1, headers: Buffer.from("\r\n"), source: Buffer.from("Subject: test\r\n\r\ninitial") });
+    mockImap.mailbox.exists = 2;
+    const row = (uid: number, header?: string) => ({ uid, seq: uid, flags: new Set(), headers: header === undefined ? undefined : Buffer.from(header === "\r\n" ? "Subject: fixture\r\n\r\n" : header) });
+    const first = row(1, "\r\n");
+    mockImap.fetchAll.mockResolvedValueOnce([{ ...row(2, "\r\n"), seq: 1 }, { ...row(3, "\r\n"), seq: 2 }]);
+    await expect(provider.updateDraft(id, [], "", "new")).rejects.toThrow(/expected active version was missing/);
+    mockImap.fetchAll.mockResolvedValueOnce([first]);
+    await expect(provider.updateDraft(id, [], "", "new")).rejects.toThrow(/Incomplete or conflicting IMAP header page/);
+    for (const rows of [[first, first], [first, row(2)], [first, { ...row(2), headers: Buffer.from("\r\n") }], [first, row(2, "X-MailAster-Draft-Root: <uid.1>")],
+      [first, row(2, "X-MailAster-Draft-Root: nope\r\n")], [first, row(2, "X-MailAster-Draft-Root: <uid.1>\r\nX-MailAster-Draft-Root: <uid.1>\r\n")]]) {
+      mockImap.fetchAll.mockResolvedValueOnce(rows);
+      await expect(provider.updateDraft(id, [], "", "new")).rejects.toThrow();
+    }
+    for (const change of ["expunge", "exists", "flags"]) {
+      mockImap.fetchAll.mockImplementationOnce(async () => {
+        mockImap.on.mock.calls.findLast(([event]) => event === change)![1]();
+        return [first, row(2, "\r\n")];
+      });
+      await expect(provider.updateDraft(id, [], "", "new")).rejects.toThrow(/mailbox view changed/);
+    }
+    mockImap.fetchAll.mockRejectedValueOnce(new Error("untrusted server text"));
+    await expect(provider.updateDraft(id, [], "", "new")).rejects.toThrow("Draft header page read interrupted. List and read drafts again.");
+    expect(mockImap.append).not.toHaveBeenCalled();
+    expect(mockImap.messageDelete).not.toHaveBeenCalled();
+  });
+
+  it.each(["UIDNEXT", "UIDVALIDITY", "last UID without UIDNEXT"])("stops before APPEND if the fresh selection changes %s silently", async change => {
+    const id = encodeImapId("test@example.com", "Drafts", "828", 1, true);
+    const headers = Buffer.from("Subject: fixture\r\n\r\n");
+    const box = mockImap.mailbox;
+    box.exists = 1;
+    if (change.includes("without")) Object.assign(box, { uidNext: undefined });
+    let tail = 1;
+    mockImap.mailboxOpen.mockResolvedValueOnce(box).mockImplementationOnce(async () => {
+      if (change === "UIDNEXT") box.uidNext++;
+      else if (change === "UIDVALIDITY") box.uidValidity++;
+      else tail++;
+      return box;
+    });
+    mockImap.fetchOne.mockImplementation(async (_target, query) => query.source
+      ? { uid: 1, source: headers } : { seq: 1, uid: tail });
+    mockImap.fetchAll.mockResolvedValue([{ seq: 1, uid: 1, flags: new Set(), headers }]);
+    await expect(provider.updateDraft(id, [], "", "new")).rejects.toThrow(/mailbox view changed/);
+    expect(mockImap.append).not.toHaveBeenCalled();
+    expect(mockImap.messageDelete).not.toHaveBeenCalled();
   });
 
   it("searchMessages queries IMAP and returns summaries", async () => {
@@ -138,7 +411,6 @@ describe("ImapProvider", () => {
       { path: "INBOX", specialUse: "\\Inbox" },
       { path: "Drafts", specialUse: "\\Drafts" },
     ]);
-    mockImap.append.mockResolvedValue(undefined);
 
     const id = await provider.createDraft(["a@b.com"], "Test subject", "Draft body");
     expect(id).toMatch(/^draft-/);
@@ -155,9 +427,14 @@ describe("ImapProvider", () => {
       headers: Buffer.from("References: <a@example.net>\r\n <b@example.net>\r\nSubject: Hello\r\n"),
     };
 
+    function mockOriginal(message: unknown) {
+      mockImap.fetchAll.mockResolvedValue([message]);
+      mockImap.fetchOne.mockResolvedValue(message);
+    }
+
     it("createDraft with inReplyTo writes In-Reply-To and References", async () => {
       mockImap.list.mockResolvedValue([{ path: "Drafts", specialUse: "\\Drafts" }]);
-      mockImap.fetchOne.mockResolvedValue(original);
+      mockOriginal(original);
       await provider.createDraft(["sender@example.net"], "Re: Hello", "body", { inReplyTo: "INBOX:7" });
       expect(mockImap.fetchOne).toHaveBeenCalledWith(7, expect.objectContaining({ envelope: true }), { uid: true });
       const raw = (mockImap.append.mock.calls[0][1] as Buffer).toString("utf-8");
@@ -174,14 +451,38 @@ describe("ImapProvider", () => {
 
     it("References falls back to the original Message-ID when the original has none", async () => {
       mockImap.list.mockResolvedValue([{ path: "Drafts", specialUse: "\\Drafts" }]);
-      mockImap.fetchOne.mockResolvedValue({ ...original, headers: undefined });
+      mockOriginal({ ...original, headers: undefined });
       await provider.createDraft(["sender@example.net"], "Re: Hello", "body", { inReplyTo: "INBOX:7" });
       const raw = (mockImap.append.mock.calls[0][1] as Buffer).toString("utf-8");
       expect(raw).toContain("References: <orig@example.net>\r\n");
     });
 
+    it("retains every Reply-To mailbox and keeps a comma inside its display name", async () => {
+      const addresses = [{ name: "Zhou, Lin", address: "first@example.com" }, { address: "second@example.com" }];
+      mockOriginal({ ...original, envelope: { ...original.envelope, replyTo: addresses } });
+      const visible = '"Zhou, Lin" <first@example.com>, second@example.com';
+      expect((await provider.readMessage("INBOX:7")).replyTo).toBe(visible);
+      await provider.replyToMessage("INBOX:7", "thanks");
+      expect(mockTransport.sendMail).toHaveBeenCalledWith(expect.objectContaining({ to: visible }));
+    });
+
+    it("refuses an ambiguous structured mailbox instead of reinterpreting it as two recipients", async () => {
+      mockOriginal({ ...original, envelope: { ...original.envelope,
+        replyTo: [{ address: "first@example.com, second@example.com" }] } });
+      await expect(provider.replyToMessage("INBOX:7", "thanks")).rejects.toThrow(/Ambiguous/);
+      expect(mockTransport.sendMail).not.toHaveBeenCalled();
+    });
+
+    it("does not reinsert a self alias when reply-all removes every recipient", async () => {
+      const self = new ImapProvider(mockImap as any, mockTransport as any, "test@example.com", undefined, ["alternate@example.com"]);
+      mockOriginal({ ...original, envelope: { ...original.envelope,
+        replyTo: [{ address: "alternate@example.com" }, { address: "test@example.com" }] } });
+      await expect(self.replyToMessage("INBOX:7", "thanks", { replyAll: true })).rejects.toThrow(/No reply recipients/);
+      expect(mockTransport.sendMail).not.toHaveBeenCalled();
+    });
+
     it("replyToMessage sends with In-Reply-To and References", async () => {
-      mockImap.fetchOne.mockResolvedValue(original);
+      mockOriginal(original);
       await provider.replyToMessage("INBOX:7", "thanks");
       expect(mockTransport.sendMail).toHaveBeenCalledWith(expect.objectContaining({
         subject: "Re: Hello",
@@ -193,7 +494,6 @@ describe("ImapProvider", () => {
 
   it("createDraft falls back to standard Drafts folder name when no specialUse match", async () => {
     mockImap.list.mockResolvedValue([{ path: "INBOX", specialUse: "\\Inbox" }]);
-    mockImap.append.mockResolvedValue(undefined);
 
     await provider.createDraft([], "subj", "body");
     expect(mockImap.append).toHaveBeenCalledWith("Drafts", expect.any(Buffer), ["\\Draft"]);
@@ -406,10 +706,23 @@ describe("ImapProvider", () => {
   });
 
   it("markRead passes uid:true so flag operations target the right message", async () => {
+    mockImap.messageFlagsAdd.mockResolvedValue(true);
+    mockImap.messageFlagsRemove.mockResolvedValue(true);
+    mockImap.fetchAll.mockResolvedValueOnce([{ uid: 101, flags: new Set(["\\Seen"]) }])
+      .mockResolvedValueOnce([{ uid: 101, flags: new Set() }]);
     await provider.markRead("INBOX:101", true);
     expect(mockImap.messageFlagsAdd).toHaveBeenCalledWith(101, ["\\Seen"], { uid: true });
     await provider.markRead("INBOX:101", false);
     expect(mockImap.messageFlagsRemove).toHaveBeenCalledWith(101, ["\\Seen"], { uid: true });
+  });
+
+  it("refuses to confirm a rejected, missing or unverified read flag", async () => {
+    mockImap.messageFlagsRemove.mockResolvedValueOnce(false).mockResolvedValue(true);
+    await expect(provider.markRead("INBOX:101", false)).rejects.toThrow("did not confirm");
+    for (const row of [false, { uid: 101 }, { uid: 101, flags: new Set(["\\Seen"]) }, { uid: 102, flags: new Set() }]) {
+      mockImap.fetchAll.mockResolvedValueOnce(row ? [row] : []);
+      await expect(provider.markRead("INBOX:101", false)).rejects.toThrow("Could not verify");
+    }
   });
 
   it("starMessage passes uid:true so flag operations target the right message", async () => {
@@ -428,27 +741,26 @@ describe("ImapProvider", () => {
     expect(mockImap.messageMove).toHaveBeenCalledWith(303, "Archive", { uid: true });
   });
 
-  it("readMessage passes uid:true to fetchOne so the right message is returned", async () => {
-    mockImap.fetchOne.mockResolvedValue({
+  it("readMessage passes uid:true to fetchAll so the right message is returned", async () => {
+    mockImap.fetchAll.mockResolvedValue([{
       uid: 42,
       envelope: { from: [{ address: "x@y" }], to: [], subject: "s", date: new Date(0) },
       flags: new Set(),
       bodyStructure: undefined,
-    });
+    }]);
     await provider.readMessage("INBOX:42");
     // The third arg (FetchOptions) is what tells imapflow to treat 42 as a
     // UID rather than a sequence number. Without it, on a mailbox with
-    // expunged messages, fetchOne returns the wrong row (or false).
-    expect(mockImap.fetchOne).toHaveBeenCalledWith(
-      42,
+    // expunged messages the same number may identify a different row.
+    expect(mockImap.fetchAll).toHaveBeenCalledWith(
+      [42],
       expect.objectContaining({ envelope: true, uid: true }),
       { uid: true }
     );
   });
 
   it("downloadAttachment resolves filename and mime type from bodyStructure", async () => {
-    const { Readable } = await import("node:stream");
-    mockImap.fetchOne.mockResolvedValue({
+    mockImap.fetchOne.mockResolvedValueOnce({
       uid: 10,
       bodyStructure: {
         childNodes: [
@@ -456,16 +768,12 @@ describe("ImapProvider", () => {
             part: "2", type: "application", subtype: "pdf",
             disposition: "attachment",
             parameters: { name: "invoice.pdf" },
-            size: 4096,
+            size: 8,
           },
         ],
       },
     });
-    mockImap.download.mockResolvedValue({
-      meta: { filename: "invoice.pdf", contentType: "application/pdf" },
-      content: Readable.from([Buffer.from("%PDF-1.4")]),
-    });
-
+    mockImap.fetchOne.mockResolvedValueOnce({ uid: 10, bodyParts: new Map([["2", Buffer.from("%PDF-1.4")]]) });
     const out = await provider.downloadAttachment("INBOX:10", "2");
     expect(out.filename).toBe("invoice.pdf");
     expect(out.mimeType).toBe("application/pdf");
@@ -477,7 +785,7 @@ describe("ImapProvider", () => {
   // multipart/alternative message is extracted in the real imapflow shape.
   it("readMessage extracts body from multipart/alternative in real imapflow bodyStructure shape", async () => {
     const { Readable } = await import("node:stream");
-    mockImap.fetchOne.mockResolvedValue({
+    mockImap.fetchAll.mockResolvedValue([{
       uid: 42,
       envelope: {
         from: [{ address: "sender@example.com", name: "Sender" }],
@@ -493,7 +801,7 @@ describe("ImapProvider", () => {
           { part: "2", type: "text/html", parameters: { charset: "utf-8" }, size: 24 },
         ],
       },
-    });
+    }]);
     mockImap.download.mockImplementation(async (_uid: any, part: string) => {
       if (part === "1") return { meta: {}, content: Readable.from([Buffer.from("Plain body!")]) };
       return { meta: {}, content: Readable.from([Buffer.from("<p>html</p>")]) };
@@ -501,13 +809,14 @@ describe("ImapProvider", () => {
 
     const out = await provider.readMessage("INBOX:42");
     expect(out.body).toBe("Plain body!");
+    expect(out.hasAttachments).toBe(false);
     expect(mockImap.download).toHaveBeenCalledWith(42, "1", expect.objectContaining({ uid: true }));
   });
 
   // Regression for #14: attachment MIME type should come from node.type as a full
   // Content-Type string ("application/pdf"), not "application/pdf/undefined".
   it("extractImapAttachments uses node.type as the full MIME type (imapflow shape)", async () => {
-    mockImap.fetchOne.mockResolvedValue({
+    mockImap.fetchAll.mockResolvedValue([{
       uid: 7,
       envelope: { from: [{ address: "a@x" }], to: [], subject: "with pdf", date: new Date(0) },
       bodyStructure: {
@@ -522,7 +831,7 @@ describe("ImapProvider", () => {
           },
         ],
       },
-    });
+    }]);
     mockImap.download.mockResolvedValue({
       meta: {},
       content: (await import("node:stream")).Readable.from([Buffer.from("")]),
@@ -539,8 +848,7 @@ describe("ImapProvider", () => {
   // as the IMAP part path. read_email renders attachments as "1.pdf (2)" so
   // users naturally pass "1.pdf".
   it("downloadAttachment accepts filename in addition to part path", async () => {
-    const { Readable } = await import("node:stream");
-    mockImap.fetchOne.mockResolvedValue({
+    mockImap.fetchOne.mockResolvedValueOnce({
       uid: 11,
       bodyStructure: {
         type: "multipart/mixed",
@@ -550,24 +858,101 @@ describe("ImapProvider", () => {
             part: "2", type: "application/pdf",
             disposition: "attachment",
             dispositionParameters: { filename: "1.pdf" },
-            size: 4096,
+            size: 8,
           },
         ],
       },
     });
-    mockImap.download.mockResolvedValue({
-      meta: { filename: "1.pdf", contentType: "application/pdf" },
-      content: Readable.from([Buffer.from("%PDF-1.4")]),
-    });
-
+    mockImap.fetchOne.mockResolvedValueOnce({ uid: 11, bodyParts: new Map([["2", Buffer.from("%PDF-1.4")]]) });
     const out = await provider.downloadAttachment("INBOX:11", "1.pdf");
     expect(out.filename).toBe("1.pdf");
     expect(out.mimeType).toBe("application/pdf");
     // Must fetch by part path "2", not by the filename
-    expect(mockImap.download).toHaveBeenCalledWith(11, "2", expect.objectContaining({ uid: true }));
+    expect(mockImap.fetchOne).toHaveBeenLastCalledWith(11, { bodyParts: ["2"] }, { uid: true });
   });
 
   // Regression for #16: unknown attachment id lists available filenames in the error.
+  it("recognizes a single-part attachment and keeps its bytes out of the displayed body", async () => {
+    const bodyStructure = { type: "text/plain", disposition: "attachment", size: 4, parameters: { name: "电子票.txt" } };
+    mockImap.fetchAll.mockResolvedValue([{ uid: 4, envelope: {}, bodyStructure }]);
+    const message = await provider.readMessage("INBOX:4");
+    expect(message.body).toBe("");
+    expect(message.attachments).toEqual([{ id: "1", filename: "电子票.txt", size: 4, mimeType: "text/plain" }]);
+    expect(mockImap.download).not.toHaveBeenCalled();
+  });
+
+  it("rejects ambiguous filenames, truncated transfers and excessive sizes", async () => {
+    const item = { part: "2", type: "application/pdf", disposition: "attachment", size: 15, parameters: { name: "发票.pdf" } };
+    mockImap.fetchOne.mockResolvedValueOnce({ bodyStructure: { childNodes: [item, { ...item, part: "3" }] } });
+    await expect(provider.downloadAttachment("INBOX:11", "发票.pdf")).rejects.toThrow(/Multiple/);
+    mockImap.fetchOne.mockResolvedValueOnce({ bodyStructure: item })
+      .mockResolvedValueOnce({ uid: 11, bodyParts: new Map([["2", Buffer.from("short")]]) });
+    await expect(provider.downloadAttachment("INBOX:11", "2")).rejects.toThrow(/Incomplete/);
+    mockImap.fetchOne.mockResolvedValueOnce({ bodyStructure: { ...item, size: 400_000_000 } });
+    await expect(provider.downloadAttachment("INBOX:11", "2")).rejects.toThrow(/excessive/);
+  });
+
+  it("decodes quoted-printable attachment bytes without charset conversion", async () => {
+    const encoded = Buffer.from("=FFx=3D");
+    const part = { part: "2", type: "text/plain", disposition: "attachment", size: encoded.length,
+      encoding: "quoted-printable", parameters: { name: "凭证.txt" } };
+    mockImap.fetchOne.mockResolvedValueOnce({ bodyStructure: part })
+      .mockResolvedValueOnce({ uid: 11, bodyParts: new Map([["2", encoded]]) });
+    const result = await provider.downloadAttachment("INBOX:11", "凭证.txt");
+    expect(result).toMatchObject({ filename: "凭证.txt", partId: "2", data: Buffer.from([255, 120, 61]) });
+  });
+
+  it("downloads the complete 78-octet part when a partial FETCH returns 79", async () => {
+    const file = Buffer.from("票".repeat(19), "utf8");
+    const whole = Buffer.from(file.toString("base64") + "\r\n");
+    expect(whole.length).toBe(78);
+    mockImap.fetchOne.mockImplementation(async (uid, query) => {
+      if (query.bodyStructure) return { uid, bodyStructure: {
+        part: "2", type: "text/plain", encoding: "base64", disposition: "attachment", size: 78,
+      } };
+      const section = query.bodyParts[0];
+      // Some servers let partial reads cross the end of a section.
+      const bytes = typeof section === "string" ? whole : Buffer.concat([whole, Buffer.from("x")]);
+      return { uid, bodyParts: new Map([["2", bytes]]) };
+    });
+    const saved = await provider.downloadAttachment("INBOX:11", "2");
+    expect(saved.data.equals(file)).toBe(true);
+  });
+
+  it.each([0, 4, 12])("rejects a complete section of %i octets when eight are declared", async actual => {
+    const part = { part: "2", type: "text/plain", encoding: "base64", disposition: "attachment", size: 8 };
+    mockImap.fetchOne.mockResolvedValueOnce({ uid: 11, bodyStructure: part })
+      .mockResolvedValue({ uid: 11, bodyParts: new Map([["2", Buffer.alloc(actual, "A")]]) });
+    await expect(provider.downloadAttachment("INBOX:11", "2")).rejects.toThrow(/Incomplete/);
+  });
+
+  it.each(["complete", "short", "long"])("checks the actual end of a %s part on an exact chunk boundary", async scenario => {
+    const chunk = 256 * 1024, size = 2 * chunk;
+    const data = Buffer.alloc(size + (scenario === "long" ? 1 : scenario === "short" ? -1 : 0), 92);
+    const ranges: Array<[number, number]> = [];
+    mockImap.fetchOne.mockImplementation(async (uid, query) => {
+      if (query.bodyStructure) return { uid, bodyStructure: {
+        part: "2", type: "application/octet-stream", disposition: "attachment", size,
+      } };
+      const { start, maxLength } = query.bodyParts[0];
+      expect(maxLength).toBeLessThanOrEqual(chunk);
+      ranges.push([start, maxLength]);
+      return { uid, bodyParts: new Map([["2", data.subarray(start, start + maxLength)]]) };
+    });
+    const saved = provider.downloadAttachment("INBOX:11", "2");
+    if (scenario === "complete") expect((await saved).data.equals(data)).toBe(true);
+    else await expect(saved.then(() => undefined)).rejects.toThrow(/Incomplete/);
+    expect(ranges.at(-1)).toEqual(scenario === "short" ? [size - 1, 2] : [size, 1]);
+  });
+
+  it("uses a unique localized unmarked drafts folder and refuses an ambiguous role", async () => {
+    mockImap.list.mockResolvedValueOnce([{ path: "草稿箱" }]);
+    await provider.createDraft([], "测试", "");
+    expect(mockImap.append).toHaveBeenCalledWith("草稿箱", expect.any(Buffer), ["\\Draft"]);
+    mockImap.list.mockResolvedValue([{ path: "草稿箱" }, { path: "Drafts" }]);
+    await expect(provider.createDraft([], "", "")).rejects.toThrow(/Ambiguous/);
+  });
+
   it("downloadAttachment lists available attachments when the id is unknown", async () => {
     mockImap.fetchOne.mockResolvedValue({
       uid: 12,
@@ -668,19 +1053,17 @@ describe("ImapProvider untrusted-read lock support", () => {
     expect(transport.sendMail).not.toHaveBeenCalled();
   });
 
-  it("draftFingerprint changes with uid, size or envelope", async () => {
+  it("draftFingerprint covers the entire MIME version including a same-length body edit", async () => {
     const mockImap = createMockImapClient();
     const provider = new ImapProvider(mockImap as any, createMockTransport() as any, "test@example.com");
-    const msg = (size: number, subject: string) => ({ uid: 7, size, envelope: { subject, to: [{ address: "a@example.net" }] } });
-    mockImap.fetchOne.mockResolvedValue(msg(100, "Hi"));
+    revisionPages(mockImap, 7, [7]);
+    let body = "abc";
+    mockImap.fetchOne.mockImplementation(async (seq, query) => query.source
+      ? { uid: 7, source: Buffer.from("Subject: Hi\r\n\r\n" + body) } : { seq, uid: seq === 1 ? 7 : 199 + seq });
     const base = await provider.draftFingerprint("Drafts:7");
     expect(base).toMatch(/^[0-9a-f]{64}$/);
     expect(await provider.draftFingerprint("Drafts:7")).toBe(base);
-    expect(await provider.draftFingerprint("Drafts:8")).not.toBe(base);
-    mockImap.fetchOne.mockResolvedValueOnce(msg(101, "Hi"));
+    body = "xyz";
     expect(await provider.draftFingerprint("Drafts:7")).not.toBe(base);
-    mockImap.fetchOne.mockResolvedValueOnce(msg(100, "Hello"));
-    expect(await provider.draftFingerprint("Drafts:7")).not.toBe(base);
-    expect(mockImap.fetchOne).toHaveBeenLastCalledWith(7, { envelope: true, size: true, uid: true }, { uid: true });
   });
 });

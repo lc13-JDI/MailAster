@@ -1,6 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 // The server is spawned inside the harness's controlling-terminal process
@@ -11,6 +13,10 @@ import { dirname, join } from "node:path";
 // SIGTERM as a soft request that only counts once the pipe is gone, and shut
 // down on the harness's authoritative signal: stdin EOF.
 
+let isolated: string;
+beforeAll(() => { isolated = mkdtempSync(join(tmpdir(), "mailaster-signals-")); });
+afterAll(() => rmSync(isolated, { recursive: true, force: true }));
+
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "server.js");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const alive = (p: ChildProcess) => p.exitCode === null && p.signalCode === null;
@@ -19,7 +25,7 @@ const alive = (p: ChildProcess) => p.exitCode === null && p.signalCode === null;
 // waiting for it (rather than a fixed sleep) means a cold start after a build
 // can't receive the signal before the handlers exist.
 async function startServer(): Promise<ChildProcess> {
-  const p = spawn(process.execPath, [SERVER], { stdio: ["pipe", "ignore", "pipe"] });
+  const p = spawn(process.execPath, [SERVER], { stdio: ["pipe", "ignore", "pipe"], env: { ...process.env, MAILASTER_CONFIG_DIR: isolated, MAILASTER_LOG_DIR: isolated } });
   await new Promise<void>((resolve, reject) => {
     let log = "";
     const timer = setTimeout(() => reject(new Error("server did not start within 4s")), 4000);
@@ -39,6 +45,19 @@ async function startServer(): Promise<ChildProcess> {
 }
 
 describe("signal resilience", () => {
+  it("keeps malformed stdio payloads out of diagnostics", async () => {
+    const child = await startServer();
+    const marker = "SYNTHETIC_PRIVATE_INPUT";
+    let stderr = "";
+    child.stderr!.on("data", chunk => { stderr += chunk; });
+    const exited = new Promise(resolve => child.once("exit", resolve));
+    child.stdin!.end(marker + "\n");
+    await exited;
+    const log = readFileSync(join(isolated, "debug.log"), "utf8");
+    expect(log).toContain("transport-error");
+    expect([log, stderr].some(output => output.includes(marker.slice(0,10)))).toBe(false);
+  });
+
   it("ignores SIGHUP and keeps serving", async () => {
     const p = await startServer();
     try {

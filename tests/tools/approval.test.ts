@@ -98,6 +98,7 @@ describe("approval: external", () => {
 
   it("reply_email, forward_email, send_draft and send_template queue instead of sending", async () => {
     vi.mocked(provider.readMessage).mockResolvedValueOnce({ ...ORIGINAL }).mockResolvedValueOnce({ ...ORIGINAL })
+      .mockResolvedValueOnce({ ...ORIGINAL, to: ["To <draft-to@example.com>"], cc: ["draft-cc@example.org"] })
       .mockResolvedValueOnce({ ...ORIGINAL, subject: "[TEMPLATE:welcome] Welcome aboard", body: "template body" });
     const reply = await handleToolCall("reply_email", { account: "personal", message_id: "msg-1", body: "Thanks", reply_all: true, cc: ["extra@example.org"] }, ctx);
     const forward = await handleToolCall("forward_email", { account: "personal", message_id: "msg-1", to: ["other@example.com"], message: "FYI" }, ctx);
@@ -113,10 +114,10 @@ describe("approval: external", () => {
     const byTool = Object.fromEntries(listPending().map((s) => [s.tool, s]));
     expect(byTool.reply_email).toMatchObject({
       action: { kind: "reply", messageId: "msg-1", replyAll: true }, subject: "Re: Hello", body: "Thanks",
-      to: ["Sender <sender@example.net>", "me@example.com", "peer@example.org", "cc@example.org"], cc: ["extra@example.org"],
+      to: ["Sender <sender@example.net>", "peer@example.org"], cc: ["cc@example.org", "extra@example.org"],
     });
-    expect(byTool.forward_email).toMatchObject({ action: { kind: "forward", messageId: "msg-1" }, to: ["other@example.com"], subject: "Fwd: Hello", body: "FYI" });
-    expect(byTool.send_draft).toMatchObject({ action: { kind: "sendDraft", draftId: "d1", fingerprint: "fp-1" }, to: ["To <draft-to@example.com>", "draft-cc@example.org"] });
+    expect(byTool.forward_email).toMatchObject({ action: { kind: "forward", messageId: "msg-1" }, to: ["other@example.com"], subject: "Fwd: Hello", body: expect.stringContaining("original body") });
+    expect(byTool.send_draft).toMatchObject({ action: { kind: "sendDraft", draftId: "d1", fingerprint: "fp-1" }, to: ["To <draft-to@example.com>"], cc: ["draft-cc@example.org"] });
     expect(byTool.send_template).toMatchObject({ action: { kind: "send" }, to: ["x@example.org"], subject: "Welcome aboard", body: "template body" });
   });
 
@@ -127,6 +128,29 @@ describe("approval: external", () => {
     expect(result.content[0].text).toMatch(/cannot fingerprint the draft/);
     expect(listPending()).toEqual([]);
     expect(provider.sendDraft).not.toHaveBeenCalled();
+  });
+
+  it("freezes reply headers and strips the primary mailbox and every configured self alias from reply-all", async () => {
+    config = { provider: "imap", email: "me@example.com", selfAliases: ["alias@example.com"], host: "example.com", port: 993, smtpHost: "example.com", smtpPort: 465 };
+    vi.mocked(provider.readMessage).mockResolvedValueOnce({ ...ORIGINAL, replyTo: "support@example.com", to: ["alias@example.com", "peer@example.com"], cc: ["Me <ME@example.com>", "team@example.com"] });
+    provider.getReplyHeaders = vi.fn().mockResolvedValue({ inReplyTo: "<parent@example.com>", references: "<ancestor@example.com> <parent@example.com>" });
+    await handleToolCall("reply_email", { account: "personal", message_id: "m1", reply_all: true, body: "收到", bcc: ["archive@example.com"] }, ctx);
+    expect(listPending()[0]).toMatchObject({
+      to: ["support@example.com", "peer@example.com"], cc: ["team@example.com"], bcc: ["archive@example.com"],
+      inReplyTo: "<parent@example.com>", references: "<ancestor@example.com> <parent@example.com>",
+    });
+    expect(sent(provider)).toBe(0);
+  });
+
+  it("refuses an unbound From on IMAP before queueing", async () => {
+    config = { provider: "imap", email: "me@example.com", selfAliases: ["mine@example.com"], host: "example.com", port: 993, smtpHost: "example.com", smtpPort: 465 };
+    const mail = { account: "personal", to: ["friend@example.com"], subject: "身份", body: "发件账号" };
+    const invalid = await handleToolCall("send_email", { ...mail, from: "other@example.com" }, ctx);
+    expect(invalid.isError).toBe(true);
+    expect(listPending()).toEqual([]);
+    const valid = await handleToolCall("send_email", { ...mail, from: "我的别名 <mine@example.com>" }, ctx);
+    expect(valid.isError).toBeUndefined();
+    expect(listPending()[0].from).toContain("mine@example.com");
   });
 
   it("runs the existing guards first and queues nothing when they refuse", async () => {
@@ -167,11 +191,11 @@ describe("approval: external", () => {
     expect(listPending()).toEqual([]);
   });
 
-  it("without approval set the same call sends as before", async () => {
+  it("without an approval setting a send still requires independent approval", async () => {
     config = { provider: "gmail", email: "me@example.com" };
     const result = await handleToolCall("send_email", { account: "personal", to: ["a@example.net"], subject: "s", body: "b" }, ctx);
-    expect(result.content[0].text).toContain("sent-msg-1");
-    expect(listPending()).toEqual([]);
-    expect(existsSync(join(dir, "pending"))).toBe(false);
+    expect(result.content[0].text).toContain("Queued for approval");
+    expect(listPending()).toHaveLength(1);
+    expect(sent(provider)).toBe(0);
   });
 });

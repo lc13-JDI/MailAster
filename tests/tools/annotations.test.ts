@@ -10,13 +10,13 @@ import "../../src/tools/actions.js";
 import "../../src/tools/export.js";
 
 const READ_TOOLS = [
-  "list_accounts", "search_emails", "multi_account_search", "read_email", "read_thread", "inbox_summary",
+  "list_accounts", "check_account", "search_emails", "multi_account_search", "read_email", "read_thread", "inbox_summary",
   "emails_since", "count_unread_by_label", "list_drafts", "list_labels", "list_recent_bulk_ops",
   "list_filters", "list_templates", "get_signature", "get_vacation", "list_send_as",
 ];
 const WRITE_TOOLS = [
   "send_email", "reply_email", "forward_email", "send_draft", "send_template", "create_draft", "update_draft",
-  "delete_draft", "mark_read", "star_email", "archive_email", "modify_email", "batch_modify_emails",
+  "submit_internal", "delete_draft", "mark_read", "star_email", "archive_email", "modify_email", "batch_modify_emails",
   "trash_emails", "create_label", "delete_label", "bulk_modify", "bulk_trash", "undo_bulk_op",
   "create_filter", "delete_filter", "save_template", "delete_template", "set_signature", "set_vacation",
   "remove_account", "authenticate", "reauth", "download_attachment", "export_email", "export_thread",
@@ -26,7 +26,7 @@ describe("tool annotations", () => {
   it("every registered tool carries all four hints", () => {
     delete process.env.MAILASTER_TOOLS;
     const defs = getAllToolDefinitions();
-    expect(defs.length).toBe(49);
+    expect(defs.length).toBe(51);
     for (const def of defs) {
       const a = def.annotations;
       expect(a, def.name).toBeDefined();

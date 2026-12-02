@@ -1,4 +1,5 @@
-import { appendFileSync, mkdirSync, readFileSync, statSync, renameSync, existsSync, openSync, readSync, closeSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, statSync, renameSync, existsSync, openSync, readSync, closeSync, writeFileSync, linkSync, unlinkSync } from "node:fs";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { extractAddress } from "./providers/headers.js";
@@ -21,7 +22,8 @@ interface SendRecord {
   ts: string;
   account: string;
   tool: string;
-  to: string[];
+  to?: string[]; // Older logs stored addresses.
+  recipientKeys?: string[];
 }
 
 function readRecords(): SendRecord[] {
@@ -40,6 +42,22 @@ function readRecords(): SendRecord[] {
   return out;
 }
 
+function recipientKey(account: string, address: string): string {
+  const path = join(logDir(), "recipient-index.key");
+  if (!existsSync(path)) {
+    const tmp = path + "." + randomUUID();
+    writeFileSync(tmp, randomBytes(32), { mode: 0o600, flag: "wx" });
+    try {
+      linkSync(tmp, path);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    } finally {
+      unlinkSync(tmp);
+    }
+  }
+  return createHmac("sha256", readFileSync(path)).update(JSON.stringify([account, extractAddress(address)])).digest("hex");
+}
+
 export function recordSend(account: string, tool: string, recipients: string[]): void {
   mkdirSync(logDir(), { recursive: true, mode: 0o700 });
   try {
@@ -51,7 +69,7 @@ export function recordSend(account: string, tool: string, recipients: string[]):
     ts: new Date().toISOString(),
     account,
     tool,
-    to: recipients.map(extractAddress).filter(Boolean),
+    recipientKeys: recipients.map((r) => recipientKey(account, r)),
   };
   appendFileSync(logPath(), (endsWithNewline(logPath()) ? "" : "\n") + JSON.stringify(rec) + "\n", { mode: 0o600 });
 }
@@ -82,5 +100,9 @@ export function sendsInLastDay(account: string, now: number = Date.now()): numbe
 
 export function hasSentTo(account: string, address: string): boolean {
   const needle = extractAddress(address);
-  return readRecords().some((r) => r.account === account && r.to.includes(needle));
+  const records = readRecords().filter((r) => r.account === account);
+  if (records.some((r) => r.to?.includes(needle))) return true;
+  if (!records.some((r) => r.recipientKeys?.length)) return false;
+  const key = recipientKey(account, needle);
+  return records.some((r) => r.recipientKeys?.includes(key));
 }

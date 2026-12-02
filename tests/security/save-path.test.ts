@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isInsideProtectedDir, pathIsInside, protectedDirs, saveFile, validateSavePath } from "../../src/security/save-path.js";
 import { loadAttachmentFromPath } from "../../src/security/attachment-loader.js";
@@ -244,7 +244,10 @@ describe("export and download tools go through saveFile", () => {
       expect(refused.content[0].text, dir).toMatch(/config or log directory/);
     }
     expect(existsSync(join(configDir, "accounts.json"))).toBe(false);
-    symlinkSync(join(configDir, "accounts.json"), join(plain, "accounts.json"));
+    const first = await handleToolCall("download_attachment", { account: "a", message_id: "m1", attachment_id: "x", save_to: plain }, ctx);
+    const savedPath = JSON.parse(first.content[0].text).path;
+    unlinkSync(savedPath);
+    symlinkSync(join(configDir, "accounts.json"), savedPath);
     const viaLink = await handleToolCall("download_attachment", { account: "a", message_id: "m1", attachment_id: "x", save_to: plain }, ctx);
     expect(viaLink.isError).toBe(true);
     expect(viaLink.content[0].text).toMatch(/symlink|config or log directory/);

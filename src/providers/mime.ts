@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { splitAddressList } from "./headers.js";
 import type { Attachment } from "./interface.js";
 import { stripCRLF } from "../security/validation.js";
 
@@ -13,6 +14,7 @@ export interface BuildMimeOptions {
   inReplyTo?: string;
   references?: string;
   html?: boolean;
+  wrapBodyInMultipart?: boolean;
   attachments?: Attachment[];
 }
 
@@ -30,19 +32,11 @@ function base64Wrap(data: Buffer): string {
   return lines.join("\r\n");
 }
 
-/**
- * Encode a header parameter value using RFC 2047 (Q-encoding) when it
- * contains non-ASCII characters — needed so international filenames
- * survive through to the recipient.
- */
-function encodeHeaderParameter(value: string): string {
-  // eslint-disable-next-line no-control-regex
-  if (/^[\x20-\x7e]*$/.test(value) && !/[=?"]/.test(value)) {
-    return `"${value}"`;
-  }
-  const encoded = Buffer.from(value, "utf-8")
-    .toString("base64");
-  return `=?utf-8?B?${encoded}?=`;
+/** MIME parameters use RFC 2231 extended values for international filenames. */
+function filenameParameter(key: string, value: string): string {
+  if (/^[\x20-\x7e]*$/.test(value)) return `${key}="${value.replace(/["\\]/g, "\\$&")}"`;
+  const utf8 = encodeURIComponent(value).replace(/['()*]/g, c => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+  return `${key}*=UTF-8''${utf8}`;
 }
 
 /**
@@ -70,10 +64,7 @@ function encodeHeaderValue(value: string): string {
  * "AdministraciÃ³n" or worse. Subject was already handled; these were not.
  */
 export function encodeAddressList(list: string): string {
-  return list
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean)
+  return splitAddressList(list)
     .map((addr) => {
       const m = addr.match(/^(.*?)\s*<([^>]*)>$/);
       if (!m) return addr; // bare address, nothing to encode
@@ -82,7 +73,10 @@ export function encodeAddressList(list: string): string {
       if (!name) return `<${mailbox}>`;
       // Already an encoded-word: leave it, or we double-encode.
       if (/^=\?[^?]+\?[BbQq]\?.*\?=$/.test(name)) return `${name} <${mailbox}>`;
-      if (/^[\x20-\x7e]*$/.test(name) && !/[,;:<>@"]/.test(name)) return `${name} <${mailbox}>`;
+      if (/^[\x20-\x7e]*$/.test(name)) {
+        const phrase = /[,;:<>@"\\]/.test(name) ? JSON.stringify(name.replace(/\\(["\\])/g, "$1")) : name;
+        return `${phrase} <${mailbox}>`;
+      }
       return `${encodeHeaderValue(name)} <${mailbox}>`;
     })
     .join(", ");
@@ -130,7 +124,7 @@ export function buildRawMimeMessage(opts: BuildMimeOptions): Buffer {
   if (opts.references) headers.push(`References: ${stripCRLF(opts.references)}`);
   headers.push("MIME-Version: 1.0");
 
-  if (!hasAttachments) {
+  if (!hasAttachments && !opts.wrapBodyInMultipart) {
     headers.push(`Content-Type: ${bodyContentType}`);
     headers.push("Content-Transfer-Encoding: 8bit");
     const raw = `${headers.join("\r\n")}\r\n\r\n${opts.body}`;
@@ -147,13 +141,12 @@ export function buildRawMimeMessage(opts: BuildMimeOptions): Buffer {
   parts.push("");
   parts.push(opts.body);
 
-  for (const att of opts.attachments!) {
+  for (const att of opts.attachments ?? []) {
     const safeName = stripCRLF(att.filename);
-    const nameParam = encodeHeaderParameter(safeName);
     parts.push(`--${boundary}`);
-    parts.push(`Content-Type: ${att.mimeType}; name=${nameParam}`);
+    parts.push(`Content-Type: ${att.mimeType}; ${filenameParameter("name", safeName)}`);
     parts.push("Content-Transfer-Encoding: base64");
-    parts.push(`Content-Disposition: attachment; filename=${nameParam}`);
+    parts.push(`Content-Disposition: attachment; ${filenameParameter("filename", safeName)}`);
     parts.push("");
     parts.push(base64Wrap(att.data));
   }

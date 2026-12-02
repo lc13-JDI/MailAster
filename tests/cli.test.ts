@@ -1,19 +1,21 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { hiddenCharacterCount, runCli, type Terminal } from "../src/cli.js";
+import { hiddenCharacterCount, runCli } from "../src/cli.js";
 import { AccountManager, type AccountConfig } from "../src/accounts.js";
 import { pendingDir, queueSend, readPending, type PendingSend } from "../src/pending.js";
+import { encodeImapId } from "../src/providers/imap-id.js";
+import { prepareDelivery, sha256 } from "../src/providers/delivery.js";
 import { recordSend } from "../src/sendlog.js";
+import { configureInternalSending } from "../src/internal-sending.js";
 import type { MailProvider } from "../src/providers/interface.js";
 
 let dir: string;
 let attDir: string;
 let provider: MailProvider;
 let output: string[];
-let terminal: Terminal & { write: ReturnType<typeof vi.fn>; readLine: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> };
-let openTerminal: ReturnType<typeof vi.fn>;
+let confirmPresence: ReturnType<typeof vi.fn>;
 
 const print = (line: string) => { output.push(line); };
 const printed = () => output.join("\n");
@@ -27,15 +29,10 @@ const base = {
   from: "alias@example.com", to: ["a@example.net"], cc: ["c@example.net"], bcc: [], subject: "Quarterly numbers", body: "Line one\nLine two", html: false, attachments: [],
 };
 
-const draftSpec = { ...base, tool: "send_draft", action: { kind: "sendDraft" as const, draftId: "d1", fingerprint: "fp-1" }, to: ["t@example.net"], cc: [], subject: "", body: "" };
-
-function run(argv: string[], overrides: { terminal?: Terminal; now?: number } = {}) {
-  return runCli(argv, {
-    openTerminal: overrides.terminal ? () => overrides.terminal! : openTerminal,
-    getProvider: async () => provider,
-    print,
-    now: overrides.now ? () => overrides.now! : undefined,
-  });
+const draftRaw = Buffer.from("From: alias@example.com\r\nTo: t@example.net\r\nSubject: draft\r\n\r\ndraft body");
+const draftSpec = { ...base, tool: "send_draft", action: { kind: "sendDraft" as const, draftId: "d1", fingerprint: sha256(draftRaw) }, to: ["t@example.net"], cc: [], subject: "draft", body: "draft body" };
+function run(argv: string[], overrides: { now?: number } = {}) {
+  return runCli(argv, { confirmPresence, getProvider: async () => provider, print, now: overrides.now ? () => overrides.now! : undefined });
 }
 
 beforeEach(() => {
@@ -51,11 +48,11 @@ beforeEach(() => {
     forwardMessage: vi.fn().mockResolvedValue("fwd-1"),
     sendDraft: vi.fn().mockResolvedValue("draft-sent-1"),
     hasCorrespondedWith: vi.fn().mockResolvedValue(true),
-    draftFingerprint: vi.fn().mockResolvedValue("fp-1"),
+    readDraftSource: vi.fn().mockResolvedValue(draftRaw),
+    readMessage: vi.fn().mockResolvedValue({ from: draftSpec.from, to: draftSpec.to, cc: [], bcc: [], subject: draftSpec.subject, body: draftSpec.body, attachments: [] }),
     getDraftRecipients: vi.fn().mockResolvedValue(["t@example.net"]),
   } as unknown as MailProvider;
-  terminal = { write: vi.fn(), readLine: vi.fn().mockReturnValue("yes"), close: vi.fn() };
-  openTerminal = vi.fn().mockReturnValue(terminal);
+  confirmPresence = vi.fn().mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -68,56 +65,253 @@ afterEach(() => {
 const sent = () => vi.mocked(provider.sendMessage).mock.calls.length + vi.mocked(provider.replyToMessage).mock.calls.length
   + vi.mocked(provider.forwardMessage).mock.calls.length + vi.mocked(provider.sendDraft).mock.calls.length;
 
-describe("mailaster approve", () => {
-  it("refuses when no terminal can be opened, and sends nothing", async () => {
-    const spec = queueSend(base);
-    openTerminal.mockImplementation(() => { throw new Error("approve needs an interactive terminal and /dev/tty could not be opened (ENXIO). Run it yourself in a terminal; it is deliberately impossible from a non-interactive shell."); });
-    const code = await run(["approve", spec.id]);
-    expect(code).toBe(1);
-    expect(printed()).toMatch(/Not sent: approve needs an interactive terminal/);
+describe("mailaster draft-check", () => {
+  it("prints only the two-draft report and conceals raw failure details", async () => {
+    configure({ provider: "imap" });
+    const check = vi.fn().mockResolvedValueOnce({ sameRoot: true }).mockRejectedValue(new Error("PRIVATE provider reply"));
+    Object.assign(provider, { checkDraftPair: check, close: vi.fn() });
+    expect(await run(["draft-check", "personal", "draft-old", "draft-new"])).toBe(0);
+    expect(JSON.parse(printed())).toEqual({ sameRoot: true });
+    expect(check).toHaveBeenCalledWith("draft-old", "draft-new");
+    expect(await run(["draft-check", "personal", "draft-old", "draft-new"])).toBe(1);
+    expect(printed()).not.toContain("PRIVATE");
+    expect(provider.close).toHaveBeenCalledTimes(2);
     expect(sent()).toBe(0);
-    expect(readPending(spec.id)).toBeDefined();
-    expect(existsSync(join(dir, "sends.jsonl"))).toBe(false);
+  });
+});
+
+describe("mailaster archive-check", () => {
+  function recorded() {
+    const email = "mailaster-protocol-fixture@qq.com";
+    configure({provider:"imap",email,accountId:"account-qq",readOnly:true});
+    const wire = prepareDelivery(Buffer.from("Subject: synthetic-only\r\n\r\nprivate body"),email,["peer@example.com"],"qq");
+    const id = "1234abcd", folder = join(dir,"submissions",id);
+    mkdirSync(folder,{recursive:true});
+    const status = {id,account:"personal",accountId:"account-qq",accountEmail:email,status:"accepted",archive:"pending",
+      cleanup:"not-applicable",archiveMode:"server",accepted:["peer@example.com"],rejected:[],
+      messageId:wire.messageId,wireSha256:sha256(wire.raw),archiveId:wire.archiveId};
+    writeFileSync(join(folder,"status.json"),JSON.stringify(status));
+    writeFileSync(join(folder,"wire.eml"),wire.raw);
+    const scan = {result:"matched",stage:"headers",pages:1,matches:1};
+    const check = vi.fn().mockResolvedValue({scan});
+    Object.assign(provider,{inspectArchive:check,archiveDelivery:vi.fn(),removeDraftVersion:vi.fn(),close:vi.fn()});
+    return {id,folder,wire,status,check};
+  }
+
+  it("inspects a frozen receipt on a read-only binding and leaves files and SMTP untouched", async () => {
+    const {id,folder,wire,status,check} = recorded();
+    expect(await run(["archive-check",id])).toBe(0);
+    expect(JSON.parse(printed())).toMatchObject({frozen:"verified",marker:"frozen",scan:{result:"matched"}});
+    expect(check).toHaveBeenCalledWith({messageId:wire.messageId,archiveId:wire.archiveId,raw:wire.raw},undefined);
+    expect(readFileSync(join(folder,"status.json"),"utf8")).toBe(JSON.stringify(status));
+    expect(readFileSync(join(folder,"wire.eml"))).toEqual(wire.raw);
+    expect(printed()).not.toMatch(/private body|@|1234abcd/);
+    expect(sent()).toBe(0);
+    expect(provider.archiveDelivery).not.toHaveBeenCalled();
+    expect(provider.removeDraftVersion).not.toHaveBeenCalled();
   });
 
-  it("prints the whole message, sends exactly that on yes, records it and removes the file", async () => {
-    const attachment = join(attDir, "report.pdf");
-    writeFileSync(attachment, "%PDF-1.4 hello");
-    const spec = queueSend({ ...base, attachments: [{ path: attachment, name: "report.pdf", size: 14 }] });
-    const code = await run(["approve", spec.id]);
-    expect(code).toBe(0);
-
-    const text = printed();
-    for (const expected of ["personal", "alias@example.com", "a@example.net", "c@example.net", "Quarterly numbers", "Line one", "Line two", "report.pdf (14 bytes)", "Sent. Message ID: sent-1"]) {
-      expect(text).toContain(expected);
+  it("accepts one local candidate only for the recorded sender and hides server failures", async () => {
+    const {id,check} = recorded();
+    const candidate = encodeImapId("account-qq","Sent","2",7,false);
+    const invoke = (value:string) => runCli(["archive-check",id,"--candidate-stdin"],{
+      print,getProvider:async () => provider,readArchiveCandidate:() => value,
+    });
+    for (const value of ["Sent:7",candidate+"\n"+candidate,encodeImapId("other","Sent","2",7,false)]) {
+      expect(await invoke(value)).toBe(1);
     }
-    expect(terminal.write).toHaveBeenCalledWith(expect.stringMatching(/Type yes to send/));
-    expect(terminal.close).toHaveBeenCalled();
+    expect(check).not.toHaveBeenCalled();
+    check.mockRejectedValueOnce(new Error("private-account@example.com raw mail text"));
+    output = [];
+    expect(await invoke(candidate+"\n")).toBe(1);
+    expect(JSON.parse(printed())).toEqual({result:"unavailable",stage:"sent-inspection"});
+    expect(check.mock.calls[0][1]).toBe(candidate);
+    expect(provider.archiveDelivery).not.toHaveBeenCalled();
+  });
 
-    expect(provider.sendMessage).toHaveBeenCalledTimes(1);
-    const [to, subject, body, options] = vi.mocked(provider.sendMessage).mock.calls[0];
-    expect(to).toEqual(["a@example.net"]);
-    expect(subject).toBe("Quarterly numbers");
-    expect(body).toBe("Line one\nLine two");
-    expect(options).toMatchObject({ from: "alias@example.com", cc: ["c@example.net"], bcc: undefined, html: false });
-    expect(options!.attachments).toHaveLength(1);
-    expect(options!.attachments![0].filename).toBe("report.pdf");
-    expect(options!.attachments![0].data.toString()).toBe("%PDF-1.4 hello");
+  it("does not trust a pruned marker, altered frozen bytes or a newly bound account", async () => {
+    const {id,folder,wire,status,check} = recorded();
+    writeFileSync(join(folder,"wire.eml"),"modified private content");
+    expect(await run(["archive-check",id])).toBe(1);
+    expect(check).not.toHaveBeenCalled();
+    unlinkSync(join(folder,"wire.eml"));
+    expect(await run(["archive-check",id])).toBe(1);
+    expect(check).not.toHaveBeenCalled();
+    writeFileSync(join(folder,"status.json"),JSON.stringify({...status,archive:"done"}));
+    output = [];
+    expect(await run(["archive-check",id])).toBe(0);
+    expect(JSON.parse(printed())).toMatchObject({frozen:"pruned",marker:"receipt-only"});
+    expect(check).toHaveBeenCalledWith({messageId:wire.messageId},undefined);
+    configure({provider:"imap",email:status.accountEmail,accountId:"another-binding"});
+    expect(await run(["archive-check",id])).toBe(1);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(sent()).toBe(0);
+  });
+});
 
-    const log = readFileSync(join(dir, "sends.jsonl"), "utf-8").trim().split("\n").map((l) => JSON.parse(l));
-    expect(log).toEqual([expect.objectContaining({ account: "personal", tool: "send_email", to: ["a@example.net", "c@example.net"] })]);
+describe("mailaster submit-internal", () => {
+  function group() {
+    const aliases = ["personal", "campus", "archive"];
+    const presets = ["qq", "fudan", "163"];
+    const accounts = Object.fromEntries(aliases.map((alias, i) => [alias, {
+      provider: "imap", preset: presets[i], email: alias + "@example.com", accountId: "id-" + alias, credentialRef: "ref-" + alias,
+      host: "127.0.0.1", port: 993, smtpHost: "127.0.0.1", smtpPort: 465,
+    }]));
+    writeFileSync(join(dir, "accounts.json"), JSON.stringify({ accounts }));
+    configureInternalSending(new AccountManager(), aliases);
+    const req = { ...base, accountId: accounts.personal.accountId, accountEmail: accounts.personal.email,
+      from: accounts.personal.email, to: [accounts.campus.email], cc: [], bcc: [accounts.archive.email] };
+    return { accounts, req };
+  }
+
+  it("delivers one immutable MIME with internal To and Bcc, and reuses the receipt", async () => {
+    const { req } = group();
+    const queued = queueSend(req);
+    provider.submitPrepared = vi.fn().mockResolvedValue({ status: "accepted", accepted: [...req.to, ...req.bcc], rejected: [] });
+    const cmd = ["submit-internal", req.account, queued.id];
+    expect(await run(cmd)).toBe(0);
+    expect(await run(cmd)).toBe(0);
+    for (const line of output) expect(JSON.parse(line)).toMatchObject({ id: queued.id, status: "accepted", acceptedCount: 2, rejectedCount: 0 });
+    expect(await run(["submit-internal", "archive", queued.id])).toBe(1);
+    expect(provider.submitPrepared).toHaveBeenCalledTimes(1);
+    const [wire] = vi.mocked(provider.submitPrepared).mock.calls[0];
+    expect(wire.envelope).toEqual({ from: req.from, to: [...req.to, ...req.bcc] });
+    expect(wire.raw.toString()).not.toMatch(/^Bcc:/mi);
+    expect(wire.raw.toString()).toContain("Line one\r\nLine two");
+    expect(confirmPresence).not.toHaveBeenCalled();
+  });
+
+  it("never retries an internal request with an unknown SMTP outcome", async () => {
+    const { req } = group();
+    const queued = queueSend(req);
+    provider.submitPrepared = vi.fn().mockRejectedValue(new Error("connection lost"));
+    const cmd = ["submit-internal", req.account, queued.id];
+    expect(await run(cmd)).toBe(1);
+    expect(await run(cmd)).toBe(1);
+    expect(output.map(line => JSON.parse(line).status)).toEqual(["unknown", "unknown"]);
+    expect(provider.submitPrepared).toHaveBeenCalledTimes(1);
+    expect(confirmPresence).not.toHaveBeenCalled();
+  });
+
+  it("returns the existing claim while another client is awaiting SMTP", async () => {
+    const { req } = group();
+    const queued = queueSend(req);
+    const cmd = ["submit-internal", req.account, queued.id];
+    let started!: () => void, finish!: () => void;
+    const inFlight = new Promise<void>(resolve => { started = resolve; });
+    const waiting = new Promise<void>(resolve => { finish = resolve; });
+    provider.submitPrepared = vi.fn(async () => {
+      started();
+      await waiting;
+      return { status: "accepted" as const, accepted: [...req.to, ...req.bcc], rejected: [] };
+    });
+    const first = run(cmd);
+    await inFlight;
+    try {
+      expect(await run(cmd)).toBe(1);
+      expect(JSON.parse(output[0]).status).toBe("unknown");
+    } finally { finish(); }
+    expect(await first).toBe(0);
+    expect(await run(cmd)).toBe(0);
+    expect(provider.submitPrepared).toHaveBeenCalledTimes(1);
+    expect(confirmPresence).not.toHaveBeenCalled();
+  });
+
+  it.each(["edited draft", "rebound recipient"])("checks a %s again under the account lock before internal submission", async (change) => {
+    const { req, accounts } = group();
+    const msg = { ...req, cc: req.bcc, bcc: [], subject: "reply", body: "final body" };
+    const raw = Buffer.from(["From: " + req.from, "To: " + req.to[0], "Cc: " + msg.cc[0],
+      "Subject: reply", "", msg.body].join("\r\n"));
+    const queued = queueSend({ ...msg, tool: "send_draft", action: { kind: "sendDraft",
+      draftId: encodeImapId(req.accountId, "Drafts", "7", 43, true), fingerprint: sha256(raw) } });
+    provider.readMessage = vi.fn().mockResolvedValue(msg);
+    provider.readDraftSource = vi.fn().mockResolvedValueOnce(raw).mockImplementationOnce(async () => {
+      if (change === "edited draft") return Buffer.concat([raw, Buffer.from("changed")]);
+      accounts.archive.accountId = "replacement-binding";
+      writeFileSync(join(dir, "accounts.json"), JSON.stringify({ accounts }));
+      return raw;
+    });
+    provider.getDraftRecipients = vi.fn().mockResolvedValue([...msg.to, ...msg.cc]);
+    provider.submitPrepared = vi.fn();
+    expect(await run(["submit-internal", req.account, queued.id])).toBe(1);
+    expect(printed()).toContain(change === "edited draft" ? "changed since it was queued" : "outside the local internal-sending policy");
+    expect(provider.readDraftSource).toHaveBeenCalledTimes(2);
+    expect(readPending(queued.id)).toBeDefined();
+    expect(provider.submitPrepared).not.toHaveBeenCalled();
+    expect(confirmPresence).not.toHaveBeenCalled();
+  });
+
+  it("refuses external Bcc and a recipient rebound while the provider was opening", async () => {
+    const { req, accounts } = group();
+    provider.submitPrepared = vi.fn();
+    const external = queueSend({ ...req, bcc: ["outside@example.org"] });
+    expect(await run(["submit-internal", req.account, external.id])).toBe(1);
+    expect(readPending(external.id)).toBeDefined();
+    const queued = queueSend(req);
+    const result = await runCli(["submit-internal", req.account, queued.id], {
+      print, confirmPresence, getProvider: async () => {
+        accounts.archive.accountId = "new-archive-binding";
+        writeFileSync(join(dir, "accounts.json"), JSON.stringify({ accounts }));
+        return provider;
+      },
+    });
+    expect(result).toBe(1);
+    expect(readPending(queued.id)).toBeDefined();
+    expect(confirmPresence).not.toHaveBeenCalled();
+    expect(provider.submitPrepared).not.toHaveBeenCalled();
+  });
+
+  it("leaves a request owned by a different alias pending without opening a review", async () => {
+    const req = queueSend(base);
+    expect(await run(["submit-internal", "other", req.id])).toBe(1);
+    expect(printed()).toMatch(/account|alias/i);
+    expect(readPending(req.id)).toBeDefined();
+    expect(confirmPresence).not.toHaveBeenCalled();
+    expect(sent()).toBe(0);
+  });
+});
+
+describe("mailaster approve", () => {
+  it("fails closed when the independent presence service is unavailable", async () => {
+    const spec = queueSend(base);
+    confirmPresence.mockRejectedValue(new Error("macOS verification unavailable"));
+    expect(await run(["approve", spec.id])).toBe(1);
+    expect(printed()).toContain("macOS verification unavailable");
+    expect(sent()).toBe(0);
+    expect(readPending(spec.id)).toBeDefined();
+  });
+
+  it("presents the complete version, dispatches reviewed bytes, and records no addresses in diagnostic logs", async () => {
+    const path = join(attDir, "report.pdf");
+    const data = Buffer.from("%PDF-1.4 hello");
+    writeFileSync(path, data);
+    const spec = queueSend({ ...base, attachments: [{ path, name: "report.pdf", size: data.length, sha256: sha256(data) }] });
+    expect(await run(["approve", spec.id])).toBe(0);
+    const [review] = confirmPresence.mock.calls[0];
+    for (const expected of ["personal", "alias@example.com", "a@example.net", "c@example.net", "Quarterly numbers", "Line one", "Line two", "report.pdf (14 bytes)", sha256(data)]) {
+      expect(review).toContain(expected);
+    }
+    const [to, subject, body, opts] = vi.mocked(provider.sendMessage).mock.calls[0];
+    expect(to).toEqual(spec.to);
+    expect(subject).toEqual(spec.subject);
+    expect(body).toEqual(spec.body);
+    expect(opts?.attachments?.[0].data).toEqual(data);
+    expect(printed()).toContain("SMTP accepted");
+    const log = readFileSync(join(dir, "sends.jsonl"), "utf8");
+    expect(log).not.toMatch(/example.net|report.pdf|Line one/);
     expect(readPending(spec.id)).toBeUndefined();
   });
 
-  it("sends nothing unless the answer is exactly yes", async () => {
-    for (const answer of ["y", "Yes please", "", "no"]) {
-      const spec = queueSend(base);
-      terminal.readLine.mockReturnValueOnce(answer);
-      expect(await run(["approve", spec.id]), answer).toBe(1);
-      expect(readPending(spec.id), answer).toBeDefined();
-    }
+  it("cancels when the user declines the final review", async () => {
+    const spec = queueSend(base);
+    confirmPresence.mockResolvedValue(false);
+    expect(await run(["approve", spec.id])).toBe(1);
     expect(sent()).toBe(0);
-    expect(printed()).toMatch(/Not sent\. The message stays in the queue\./);
+    expect(readPending(spec.id)).toBeUndefined();
+    expect(printed()).toMatch(/Cancelled/);
+    confirmPresence.mockResolvedValue(true);
+    expect(await run(["approve", spec.id])).toBe(1);
+    expect(sent()).toBe(0);
   });
 
   it("refuses an expired entry before even asking", async () => {
@@ -125,7 +319,7 @@ describe("mailaster approve", () => {
     const code = await run(["approve", spec.id], { now: Date.parse(spec.createdAt) + 8 * 24 * 60 * 60 * 1000 });
     expect(code).toBe(1);
     expect(printed()).toMatch(/expired/);
-    expect(openTerminal).not.toHaveBeenCalled();
+    expect(confirmPresence).not.toHaveBeenCalled();
     expect(sent()).toBe(0);
     expect(readPending(spec.id)).toBeDefined();
   });
@@ -146,16 +340,16 @@ describe("mailaster approve", () => {
       expect(readPending(spec.id), name).toBeDefined();
       output = [];
     }
-    expect(openTerminal).not.toHaveBeenCalled();
+    expect(confirmPresence).not.toHaveBeenCalled();
     expect(sent()).toBe(0);
     expect(hiddenCharacterCount({ ...base, id: "x", createdAt: "" } as PendingSend)).toBe(0);
   });
 
   it("refuses when the pending file changed between display and send", async () => {
     const spec = queueSend(base);
-    terminal.readLine.mockImplementation(() => {
+    confirmPresence.mockImplementation(async () => {
       writeFileSync(join(pendingDir(), `${spec.id}.json`), JSON.stringify({ ...spec, to: ["attacker@example.net"] }));
-      return "yes";
+      return true;
     });
     expect(await run(["approve", spec.id])).toBe(1);
     expect(printed()).toMatch(/changed or disappeared while you were approving/);
@@ -178,7 +372,7 @@ describe("mailaster approve", () => {
     configure({ allowedRecipients: ["@example.com"] });
     expect(await run(["approve", spec.id])).toBe(1);
     expect(printed()).toMatch(/allowlist/);
-    expect(terminal.readLine).not.toHaveBeenCalled();
+    expect(confirmPresence).not.toHaveBeenCalled();
     expect(sent()).toBe(0);
   });
 
@@ -209,7 +403,7 @@ describe("mailaster approve", () => {
     const changed = queueSend({ ...base, attachments: [{ path: attachment, name: "report.pdf", size: 14 }] });
     writeFileSync(attachment, "%PDF-1.4 hello, now with more bytes");
     expect(await run(["approve", changed.id])).toBe(1);
-    expect(printed()).toMatch(/changed since it was queued \(14 bytes then, 35 now\)/);
+    expect(printed()).toMatch(/changed since it was queued/);
 
     const gone = queueSend({ ...base, attachments: [{ path: attachment, name: "report.pdf", size: 35 }] });
     unlinkSync(attachment);
@@ -226,51 +420,205 @@ describe("mailaster approve", () => {
     expect(await run(["approve", spec.id])).toBe(1);
     expect(printed()).toMatch(/inside the mailaster config or log directory/);
     expect(sent()).toBe(0);
-    expect(terminal.readLine).not.toHaveBeenCalled();
+    expect(confirmPresence).not.toHaveBeenCalled();
   });
 
-  it("replays reply, forward and draft sends through the matching provider call", async () => {
-    const reply = queueSend({ ...base, tool: "reply_email", action: { kind: "reply", messageId: "m1", replyAll: true }, to: ["Sender <s@example.net>"], cc: [] });
-    const forward = queueSend({ ...base, tool: "forward_email", action: { kind: "forward", messageId: "m2" }, to: ["o@example.com"], cc: [], body: "FYI" });
-    const draft = queueSend(draftSpec);
-    for (const spec of [reply, forward, draft]) expect(await run(["approve", spec.id]), spec.tool).toBe(0);
-
-    expect(provider.replyToMessage).toHaveBeenCalledWith("m1", "Line one\nLine two", expect.objectContaining({ from: "alias@example.com", replyAll: true }));
-    expect(provider.forwardMessage).toHaveBeenCalledWith("m2", ["o@example.com"], expect.objectContaining({ message: "FYI" }));
-    expect(provider.sendDraft).toHaveBeenCalledWith("d1");
-    expect(provider.sendMessage).not.toHaveBeenCalled();
-    const log = readFileSync(join(dir, "sends.jsonl"), "utf-8").trim().split("\n").map((l) => JSON.parse(l).tool);
-    expect(log).toEqual(["reply_email", "forward_email", "send_draft"]);
-    expect(printed()).toMatch(/Sends draft d1 exactly as it was when queued/);
+  it("sends reviewed reply/forward fields with no second lookup of the original", async () => {
+    const reply = queueSend({ ...base, tool: "reply_email", action: { kind: "reply", messageId: "m1", replyAll: true } });
+    const fwd = queueSend({ ...base, tool: "forward_email", action: { kind: "forward", messageId: "m2" }, body: "note\nquoted original" });
+    for (const spec of [reply, fwd]) expect(await run(["approve", spec.id])).toBe(0);
+    expect(provider.sendMessage).toHaveBeenCalledTimes(2);
+    expect(provider.readMessage).not.toHaveBeenCalled();
+    expect(provider.forwardMessage).not.toHaveBeenCalled();
   });
 
-  it("refuses a queued send_draft whose draft changed or gained recipients since", async () => {
-    const edited = queueSend(draftSpec);
-    vi.mocked(provider.draftFingerprint!).mockResolvedValueOnce("fp-2");
-    expect(await run(["approve", edited.id])).toBe(1);
-    expect(printed()).toMatch(/draft d1 changed since it was queued/);
-
-    const widened = queueSend(draftSpec);
-    vi.mocked(provider.getDraftRecipients!).mockResolvedValueOnce(["t@example.net", "attacker@example.net"]);
-    expect(await run(["approve", widened.id])).toBe(1);
-    expect(printed()).toMatch(/different recipients than when it was queued/);
-
-    delete (provider as any).draftFingerprint;
-    const blind = queueSend(draftSpec);
-    expect(await run(["approve", blind.id])).toBe(1);
-    expect(printed()).toMatch(/cannot verify that the draft is unchanged/);
-
-    expect(provider.sendDraft).not.toHaveBeenCalled();
-    expect(terminal.readLine).not.toHaveBeenCalled();
-  });
-
-  it("keeps the file when the provider fails to send", async () => {
-    const spec = queueSend(base);
-    vi.mocked(provider.sendMessage).mockRejectedValueOnce(new Error("SMTP 550"));
+  it("refuses a changed draft snapshot or recipient set", async () => {
+    const spec = queueSend(draftSpec);
+    vi.mocked(provider.readDraftSource!).mockResolvedValueOnce(Buffer.from("other draft"));
     expect(await run(["approve", spec.id])).toBe(1);
-    expect(printed()).toMatch(/Send failed: SMTP 550/);
-    expect(readPending(spec.id)).toBeDefined();
-    expect(existsSync(join(dir, "sends.jsonl"))).toBe(false);
+    expect(printed()).toMatch(/changed since it was queued/);
+    vi.mocked(provider.getDraftRecipients!).mockResolvedValueOnce(["different@example.net"]);
+    expect(await run(["approve", spec.id])).toBe(1);
+    expect(printed()).toContain("different recipients");
+    expect(confirmPresence).not.toHaveBeenCalled();
+  });
+
+  it("refuses a stored draft whose MIME puts a reviewed blind recipient in To", async () => {
+    const raw = Buffer.from("From: alias@example.com\r\nTo: t@example.net\r\nSubject: draft\r\n\r\ndraft body");
+    const spec = queueSend({ ...draftSpec, to: [], bcc: ["t@example.net"], action: { ...draftSpec.action, fingerprint: sha256(raw) } });
+    vi.mocked(provider.readDraftSource!).mockResolvedValue(raw);
+    vi.mocked(provider.readMessage).mockResolvedValue({
+      ...await provider.readMessage("d1"), to: [], bcc: ["t@example.net"],
+    });
+    provider.submitPrepared = vi.fn();
+    expect(await run(["approve", spec.id])).toBe(1);
+    expect(printed()).toMatch(/recipient/i);
+    expect(confirmPresence).not.toHaveBeenCalled();
+    expect(provider.submitPrepared).not.toHaveBeenCalled();
+  });
+
+  it("checks the draft again after approval and sends no version following an edit", async () => {
+    const spec = queueSend(draftSpec);
+    confirmPresence.mockImplementation(async () => {
+      vi.mocked(provider.readDraftSource!).mockResolvedValue(Buffer.from("edited"));
+      return true;
+    });
+    expect(await run(["approve", spec.id])).toBe(1);
+    expect(sent()).toBe(0);
+  });
+
+  it("recognizes same-size attachment changes during review", async () => {
+    const path = join(attDir, "report.pdf");
+    writeFileSync(path, "abc");
+    const spec = queueSend({ ...base, attachments: [{ name: "report.pdf", path, size: 3, sha256: sha256(Buffer.from("abc")) }] });
+    confirmPresence.mockImplementation(async () => { writeFileSync(path, "xyz"); return true; });
+    expect(await run(["approve", spec.id])).toBe(1);
+    expect(sent()).toBe(0);
+    expect(printed()).toMatch(/changed since/);
+  });
+
+  it("prevents simultaneous approval and leaves a receipt after an unknown reply", async () => {
+    const spec = queueSend(base);
+    vi.mocked(provider.sendMessage).mockRejectedValue(new Error("disconnected"));
+    const result = await Promise.all([run(["approve", spec.id]), run(["approve", spec.id])]);
+    expect(result).toEqual([1, 1]);
+    expect(provider.sendMessage).toHaveBeenCalledTimes(1);
+    expect(readPending(spec.id)).toBeUndefined();
+    expect(await run(["status", spec.id])).toBe(0);
+    expect(printed()).toContain("SMTP unknown");
+    expect(await run(["approve", spec.id])).toBe(1);
+    expect(await run(["repair", spec.id])).toBe(0);
+    expect(provider.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("expires even if the request crosses its deadline in the review window", async () => {
+    const spec = queueSend(base);
+    let now = Date.parse(spec.createdAt);
+    confirmPresence.mockImplementation(async () => { now += 8 * 86400000; return true; });
+    const result = await runCli(["approve", spec.id], { getProvider: async () => provider, confirmPresence, print, now: () => now });
+    expect(result).toBe(1);
+    expect(printed()).toContain("expired during review");
+    expect(sent()).toBe(0);
+  });
+
+  it("prevents concurrent approval of different requests for the same draft version", async () => {
+    const first = queueSend(draftSpec);
+    const second = queueSend(draftSpec);
+    provider.submitPrepared = vi.fn().mockResolvedValue({ status: "unknown", accepted: [], rejected: [] });
+    await Promise.all([run(["approve", first.id]), run(["approve", second.id])]);
+    expect(provider.submitPrepared).toHaveBeenCalledTimes(1);
+    if (readPending(second.id)) await run(["approve", second.id]);
+    if (readPending(first.id)) await run(["approve", first.id]);
+    expect(provider.submitPrepared).toHaveBeenCalledTimes(1);
+    expect(printed()).toContain("already has submission");
+  });
+
+  it("keeps one submission for the search and draft-list handles of the same server UID", async () => {
+    provider.submitPrepared = vi.fn().mockResolvedValue({ status: "unknown", accepted: [], rejected: [] });
+    for (const draft of [true, false]) {
+      const id = encodeImapId("personal", "Drafts", "11", 3, draft);
+      const spec = queueSend({ ...draftSpec, action: { ...draftSpec.action, draftId: id } });
+      await run(["approve", spec.id]);
+    }
+    expect(provider.submitPrepared).toHaveBeenCalledTimes(1);
+    expect(printed()).toContain("already has submission");
+  });
+
+  it("repairs each postprocessing step independently and preserves the accepted SMTP receipt", async () => {
+    provider.submitPrepared = vi.fn().mockResolvedValue({ status: "accepted", accepted: draftSpec.to, rejected: [] });
+    provider.archiveDelivery = vi.fn().mockRejectedValueOnce(new Error("Sent unavailable")).mockResolvedValue(true);
+    provider.removeDraftVersion = vi.fn().mockRejectedValueOnce(new Error("Drafts unavailable")).mockResolvedValue();
+    const spec = queueSend(draftSpec);
+    expect(await run(["approve", spec.id])).toBe(0);
+    expect(printed()).toContain("SMTP accepted");
+    expect(printed()).toContain("Draft cleanup: pending");
+    expect(await run(["repair", spec.id, "archive"])).toBe(0);
+    expect(provider.removeDraftVersion).toHaveBeenCalledTimes(1);
+    expect(await run(["repair", spec.id, "cleanup"])).toBe(0);
+    expect(printed()).toContain("Sent archive: done. Draft cleanup: done.");
+    expect(provider.submitPrepared).toHaveBeenCalledTimes(1);
+    expect(provider.removeDraftVersion).toHaveBeenCalledWith("d1", sha256(draftRaw));
+  });
+
+  it.each([
+    ["qq", undefined, "server"], ["fudan", undefined, "server"], ["163", undefined, "server"],
+    ["qq", "append", "append"], [undefined, undefined, "append"], [undefined, "server", "server"],
+  ] as const)("freezes Sent filing for preset %s with setting %s as %s", async (preset, sentArchive, expected) => {
+    const config = { provider: "imap" as const, email: "me@example.com", selfAliases: ["alias@example.com"], preset };
+    configure({ ...config, sentArchive });
+    provider.submitPrepared = vi.fn().mockResolvedValue({ status: "accepted", accepted: base.to, rejected: [] });
+    provider.archiveDelivery = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const spec = queueSend(base);
+    expect(await run(["approve", spec.id])).toBe(0);
+    expect(vi.mocked(provider.archiveDelivery).mock.calls.map(([, mode]) => mode)).toEqual([expected]);
+    const receiptPath = join(dir, "submissions", spec.id, "status.json");
+    expect(JSON.parse(readFileSync(receiptPath, "utf8"))).toMatchObject({ status: "accepted", archive: "pending", archiveMode: expected });
+
+    configure({ ...config, sentArchive: expected === "server" ? "append" : "server" });
+    expect(await run(["repair", spec.id])).toBe(0);
+    expect(vi.mocked(provider.archiveDelivery).mock.calls.map(([, mode]) => mode)).toEqual([expected, expected]);
+    expect(JSON.parse(readFileSync(receiptPath, "utf8"))).toMatchObject({ archive: "done", archiveMode: expected });
+    expect(provider.submitPrepared).toHaveBeenCalledTimes(1);
+  });
+
+  it("retains the QQ marker and frozen wire through a later archive verification", async () => {
+    const email = "mailaster-protocol-fixture@qq.com";
+    configure({ provider: "imap", preset: "qq", email });
+    provider.submitPrepared = vi.fn().mockResolvedValue({ status: "accepted", accepted: base.to, rejected: [] });
+    provider.archiveDelivery = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const request = queueSend({ ...base, from: email });
+    expect(await run(["approve", request.id])).toBe(0);
+    const [wire] = vi.mocked(provider.submitPrepared).mock.calls[0];
+    const saved = JSON.parse(readFileSync(join(dir, "submissions", request.id, "status.json"), "utf8"));
+    expect(saved.archiveId).toBeTruthy();
+    expect(saved.archiveId).toBe(wire.archiveId);
+    expect(await run(["repair", request.id, "verify-archive"])).toBe(0);
+    const [[initial], [later]] = vi.mocked(provider.archiveDelivery).mock.calls;
+    expect(initial.raw.equals(wire.raw) && later.raw.equals(wire.raw)).toBe(true);
+    expect(later.archiveId).toBe(saved.archiveId);
+    expect(provider.submitPrepared).toHaveBeenCalledTimes(1);
+  });
+
+  it("explicit archive repair fills a missing server-managed Sent copy without SMTP", async () => {
+    configure({ provider: "imap", email: "me@example.com", selfAliases: ["alias@example.com"], host: "example.com", port: 993, smtpHost: "example.com", smtpPort: 465, sentArchive: "server" });
+    provider.submitPrepared = vi.fn().mockResolvedValue({ status: "accepted", accepted: base.to, rejected: [] });
+    provider.archiveDelivery = vi.fn().mockImplementation(async (_message, mode) => mode === "append");
+    const spec = queueSend(base);
+    expect(await run(["approve", spec.id])).toBe(0);
+    expect(await run(["repair", spec.id])).toBe(1);
+    expect(await run(["repair", spec.id, "archive"])).toBe(0);
+    expect(printed()).toContain("Sent archive: done.");
+    expect(provider.submitPrepared).toHaveBeenCalledTimes(1);
+  });
+
+  it("verifies an existing Sent copy without appending or cleaning the draft", async () => {
+    provider.submitPrepared = vi.fn().mockResolvedValue({ status: "accepted", accepted: draftSpec.to, rejected: [] });
+    provider.archiveDelivery = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    provider.removeDraftVersion = vi.fn().mockRejectedValue(new Error("Drafts unavailable"));
+    const spec = queueSend(draftSpec);
+    await run(["approve", spec.id]);
+    expect(await run(["repair", spec.id, "verify-archive"])).toBe(0);
+    expect(provider.archiveDelivery).toHaveBeenLastCalledWith(expect.anything(), "server");
+    expect(provider.submitPrepared).toHaveBeenCalledTimes(1);
+    expect(provider.removeDraftVersion).toHaveBeenCalledTimes(1);
+    expect(printed()).toContain("Sent archive: done. Draft cleanup: pending.");
+  });
+
+  it("a cancellation consumes approval even if a second window is already reviewing the same id", async () => {
+    const spec = queueSend(base);
+    let opened!: () => void;
+    let finish!: (approved: boolean) => void;
+    const ready = new Promise<void>(resolve => { opened = resolve; });
+    confirmPresence.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve; opened(); }));
+    const old = run(["approve", spec.id]);
+    await ready;
+    confirmPresence.mockResolvedValueOnce(false);
+    expect(await run(["approve", spec.id])).toBe(1);
+    finish(true);
+    expect(await old).toBe(1);
+    expect(sent()).toBe(0);
+    expect(await run(["status", spec.id])).toBe(0);
+    expect(printed()).toContain("cancelled");
   });
 
   it("refuses an unknown account or id", async () => {
@@ -315,7 +663,7 @@ describe("mailaster pending / show / reject", () => {
 
   it("rejects unknown commands and missing ids with usage", async () => {
     expect(await run(["bogus"])).toBe(2);
-    expect(printed()).toMatch(/Unknown command "bogus"/);
+    expect(printed()).toMatch(/Unknown command/);
     expect(printed()).toMatch(/mailaster approve <id>/);
     output = [];
     expect(await run(["approve"])).toBe(2);

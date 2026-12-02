@@ -95,7 +95,7 @@ export function stripCRLF(value: string): string {
 }
 
 export function validateAttachmentPath(filename: string): void {
-  if (filename.includes("..") || filename.startsWith("/") || filename.startsWith("\\")) {
+  if (!filename || filename === "." || filename === ".." || /[\/\\\x00-\x1f\x7f]/.test(filename)) {
     throw new Error(`Invalid attachment filename: path traversal blocked`);
   }
 }

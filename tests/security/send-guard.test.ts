@@ -204,7 +204,8 @@ describe("daily send cap", () => {
     recordSend(account, "send_email", ["x@example.net"]);
     const raw = readFileSync(join(logDir, "sends.jsonl"), "utf-8");
     expect(raw.trim().split("\n")).toHaveLength(1);
-    expect(JSON.parse(raw).to).toEqual(["x@example.net"]);
+    expect(raw).not.toContain("x@example.net");
+    expect(hasSentTo(account, "x@example.net")).toBe(true);
     expect(sendsInLastDay(account)).toBe(1);
   });
 

@@ -7,7 +7,7 @@ registerTool(
   async (args, ctx) => {
     const provider = await ctx.getProvider(args.account as string);
     const labels = await provider.listLabels();
-    const lines = labels.map((l) => `- **${l.name}** (${l.type}) [${l.id}]`);
+    const lines = labels.map((l) => `- **${ctx.fence.header(l.name, "folder")}** (${l.type}) [${ctx.fence.header(l.id, "folder_id")}]`);
     return { content: [{ type: "text", text: lines.join("\n") }] };
   }
 );

@@ -1,9 +1,23 @@
+import { searchMailboxPage, type SearchFilters } from "./search-page.js";
+import { inspectSentArchive, type ArchiveIdentity } from "./sent-diagnostics.js";
+import { archiveSentCopy } from "./sent-archive.js";
 import type { ImapFlow } from "imapflow";
+import type { Preset } from "../auth/presets.js";
 import type { Transporter } from "nodemailer";
-import { createHash } from "node:crypto";
+import { prepareDelivery, sendPrepared, type PreparedDelivery, type SmtpResult } from "./delivery.js";
+import { createHash, randomUUID } from "node:crypto";
 import { stripCRLF } from "../security/validation.js";
+import { decode as decodeQuotedPrintable } from "libqp";
+import libmime from "libmime";
+import { MAX_ATTACHMENT_BYTES } from "../security/attachment-loader.js";
+import { decodeImapId, encodeImapId } from "./imap-id.js";
+import { listedFolder } from "./imap-folders.js";
+import { mergeHeaderPage } from "./imap-header-page.js";
+import { fetchUidRows, readUidFlags } from "./imap-flags.js";
 import { buildRawMimeMessage } from "./mime.js";
-import { ensureReplyPrefix, ensureForwardPrefix, replyAllRecipients } from "./headers.js";
+import { matchesAppendedDraft } from "./draft-append.js";
+import { checkDraftSources } from "./draft-diagnostics.js";
+import { draftRecipients, ensureReplyPrefix, ensureForwardPrefix, replyRecipients, imapSender } from "./headers.js";
 import type {
   MailProvider, ProviderCapabilities, EmailSummary, EmailMessage,
   EmailThread, Label, SendOptions, ReplyOptions, ForwardOptions,
@@ -12,35 +26,14 @@ import type {
 
 function formatAddress(addr: { address?: string; name?: string } | undefined): string {
   if (!addr) return "";
-  return addr.name ? `${addr.name} <${addr.address}>` : addr.address ?? "";
+  if (!addr.address) return "";
+  if (!addr.name || /[<>@\r\n]/.test(addr.name)) return addr.address;
+  const name = /[,;:"\\]/.test(addr.name) ? JSON.stringify(addr.name) : addr.name;
+  return `${name} <${addr.address}>`;
 }
 
 function formatAddresses(addrs: Array<{ address?: string; name?: string }> | undefined): string[] {
   return (addrs ?? []).map(formatAddress).filter(Boolean);
-}
-
-/**
- * IMAP message IDs are scoped to a folder. We encode them as `folder:uid` so
- * downstream tools can move/read messages from the right mailbox. Bare UIDs
- * are accepted for backwards compatibility and assumed to live in INBOX.
- */
-interface ImapMessageId {
-  folder: string;
-  uid: number;
-}
-
-function parseImapMessageId(raw: string): ImapMessageId {
-  const idx = raw.lastIndexOf(":");
-  if (idx > 0) {
-    const folder = raw.slice(0, idx);
-    const uid = parseInt(raw.slice(idx + 1), 10);
-    if (!Number.isNaN(uid)) return { folder, uid };
-  }
-  const uid = parseInt(raw, 10);
-  if (Number.isNaN(uid)) {
-    throw new Error(`Invalid IMAP message id: "${raw}"`);
-  }
-  return { folder: "INBOX", uid };
 }
 
 /**
@@ -135,31 +128,61 @@ function nodeMimeType(node: any): string {
   return (node.type ?? "").toLowerCase();
 }
 
-/** Locate a body-structure node by its IMAP part path. */
-function findBodyNode(bodyStructure: any, partPath: string): any | undefined {
-  if (!bodyStructure) return undefined;
-  if (bodyStructure.part === partPath) return bodyStructure;
-  for (const child of bodyStructure.childNodes ?? []) {
-    const hit = findBodyNode(child, partPath);
-    if (hit) return hit;
-  }
-  return undefined;
-}
-
 /** Filename advertised by an attachment node, if any. */
 function attachmentFilename(node: any): string | undefined {
   return node?.dispositionParameters?.filename ?? node?.parameters?.name;
 }
 
-/** Flatten a bodyStructure into the leaf nodes that look like attachments. */
+function isAttachmentNode(node: any): boolean {
+  return !!node && (node.disposition === "attachment" ||
+    (!!attachmentFilename(node) && !nodeMimeType(node).startsWith("multipart/")));
+}
+
+/** IMAP numbers a single-part message body as part 1, even when ImapFlow omits its path. */
 function collectAttachmentNodes(node: any, out: any[] = []): any[] {
   if (!node) return out;
-  const isAttachment =
-    node.disposition === "attachment" ||
-    (node.part && attachmentFilename(node) && !nodeMimeType(node).startsWith("multipart/"));
-  if (isAttachment && node.part) out.push(node);
-  for (const child of node.childNodes ?? []) collectAttachmentNodes(child, out);
+  if (isAttachmentNode(node)) {
+    out.push(node.part ? node : { ...node, part: "1" });
+  } else {
+    for (const child of node.childNodes ?? []) collectAttachmentNodes(child, out);
+  }
   return out;
+}
+
+// BODYSTRUCTURE gives transfer-encoded octets. Check the complete section
+// before decoding it, so truncated base64 that happens to decode still fails.
+async function fetchAttachmentBody(imap: ImapFlow, uid: number, part: string, size: number): Promise<Buffer> {
+  const chunkSize = 256 * 1024;
+  const incomplete = "Incomplete attachment or changed size. Download the part again.";
+  async function fetchSection(section: string | { key: string; start: number; maxLength: number }) {
+    const msg = await imap.fetchOne(uid, { bodyParts: [section] }, { uid: true });
+    const bytes = msg && msg.bodyParts?.get(part);
+    if (!msg || msg.uid !== uid || !Buffer.isBuffer(bytes)) throw new Error(incomplete);
+    return bytes;
+  }
+
+  // Some servers read past a section's end on partial FETCH even though
+  // the un-ranged section and its BODYSTRUCTURE length agree.
+  if (size <= chunkSize) {
+    const bytes = await fetchSection(part);
+    if (bytes.length !== size) throw new Error(incomplete);
+    return bytes;
+  }
+
+  const chunks: Buffer[] = [];
+  let received = 0;
+  while (true) {
+    const maxLength = Math.min(chunkSize, size - received + 1);
+    const bytes = await fetchSection({ key: part, start: received, maxLength });
+    if (bytes.length > maxLength || received + bytes.length > size || (!bytes.length && received < size)) {
+      throw new Error(incomplete);
+    }
+    chunks.push(bytes);
+    received += bytes.length;
+    // If the final response filled the request, check one byte at the next
+    // offset to distinguish the true end from an understated size.
+    if (received === size && bytes.length < maxLength) return Buffer.concat(chunks, received);
+  }
 }
 
 /**
@@ -175,8 +198,8 @@ function findReadableTextPart(bodyStructure: any): { part: string; html: boolean
 }
 
 function findTextPart(node: any, target: string): string | undefined {
-  if (!node) return undefined;
-  if (nodeMimeType(node) === target && node.disposition !== "attachment" && node.part) {
+  if (!node || isAttachmentNode(node)) return undefined;
+  if (nodeMimeType(node) === target && node.part) {
     return node.part;
   }
   for (const child of node.childNodes ?? []) {
@@ -195,15 +218,6 @@ async function readStreamToString(stream: NodeJS.ReadableStream): Promise<string
   return Buffer.concat(chunks).toString("utf-8");
 }
 
-/** Collect a readable stream into a Buffer. */
-async function readStreamToBuffer(stream: NodeJS.ReadableStream): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream) {
-    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer));
-  }
-  return Buffer.concat(chunks);
-}
-
 const CORRESPONDENCE_MATCH_LIMIT = 50;
 
 // imapflow hands back the requested header lines as one raw buffer; unfold
@@ -215,10 +229,43 @@ function parseAuthResults(headers: Buffer | undefined): string[] {
     .map((line) => line.replace(/^authentication-results:\s*/i, "").trim());
 }
 
-function parseReferences(headers: Buffer | undefined): string {
+function headerValue(headers: Buffer | undefined, field: "date" | "references" | "in-reply-to"): string {
   if (!headers) return "";
-  const line = headers.toString("utf-8").replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/).find((l) => /^references:/i.test(l));
-  return line ? line.replace(/^references:\s*/i, "").trim() : "";
+  const line = headers.toString("utf-8").replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/).find(l => l.toLowerCase().startsWith(field + ":"));
+  return line?.slice(field.length + 1).trim() ?? "";
+}
+
+function isoTime(value: Date | string | undefined): string {
+  if (!value) return "";
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isFinite(date.valueOf()) ? date.toISOString() : "";
+}
+
+function readableParentId(value: string | undefined): string | undefined {
+  // Some IMAP servers return the entire In-Reply-To as MIME encoded words.
+  if (!value || value.length > 4096 || !/^(?:=\?[^?\s]+\?[bq]\?[^?\s]+\?=(?:[ \t]+|$))+$/i.test(value)) return value;
+  const decoded = libmime.decodeWords(value);
+  return /^<[^<>@\s\x00-\x1f\x7f]+@[^<>@\s\x00-\x1f\x7f]+>$/.test(decoded) ? decoded : value;
+}
+
+const draftConflict = "Draft was replaced, moved, or has conflicting copies. List and read drafts again; reconcile any duplicates in the mailbox.";
+
+function hasDeletedFlag(flags: Set<string> | undefined): boolean {
+  return flags !== undefined && [...flags].some(flag => flag.toLowerCase() === "\\deleted");
+}
+
+function draftRoot(headers: Buffer | undefined, uid: number): number {
+  const text = headers?.toString("latin1");
+  if (!text || !/\r?\n\r?\n$/.test(text) || !/^[!-9;-~]+:/m.test(text)) {
+    throw new Error("Could not verify draft version headers. List and read drafts again.");
+  }
+  const lines = text.replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/);
+  const markers = lines.filter(line => /^x-mailaster-draft-root(?:[:\s]|$)/i.test(line));
+  if (!markers.length) return uid;
+  const value = markers.length === 1 && /^x-mailaster-draft-root:([^\r\n]*)$/i.exec(markers[0]);
+  const match = value && /^<uid\.([1-9]\d{0,9})>$/.exec(value[1].trim());
+  if (!match || Number(match[1]) >= uid) throw new Error("Unrecognized draft revision. List and review the mailbox drafts.");
+  return Number(match[1]);
 }
 
 function envelopeAddresses(envelope: any): string[] {
@@ -239,19 +286,69 @@ export class ImapProvider implements MailProvider {
   constructor(
     private imap: ImapFlow,
     private smtp: Transporter,
-    private email: string
+    private email: string,
+    private accountKey?: string,
+    private selfAliases: string[] = [],
+    private preset?: Preset,
   ) {}
 
+  close(): void {
+    this.imap.close();
+    this.smtp.close();
+  }
+
+  private mailboxValidity(): string {
+    const mailbox = this.imap.mailbox;
+    if (!mailbox || !mailbox.uidValidity) throw new Error("Mailbox UIDVALIDITY unavailable. Reopen the folder.");
+    return mailbox.uidValidity.toString();
+  }
+
+  private messageId(folder: string, uid: number, draft = false): string {
+    if (!this.accountKey && !draft) return `${folder}:${uid}`;
+    return encodeImapId(this.accountKey ?? this.email, folder, this.mailboxValidity(), uid, draft);
+  }
+
+  private async lockMessage(raw: string, draftOnly = false) {
+    const { folder, uid, uidValidity } = decodeImapId(raw, this.accountKey ?? this.email, !this.accountKey);
+    if (draftOnly || raw.startsWith("draft-")) {
+      const drafts = await this.findSpecialFolder("\\Drafts");
+      if (drafts !== folder) throw new Error(`Message is not in the Drafts folder (${drafts}). List drafts again.`);
+    }
+    const lock = await this.imap.getMailboxLock(folder);
+    try {
+      if (uidValidity !== undefined && this.mailboxValidity() !== uidValidity) {
+        throw new Error("Mailbox UIDVALIDITY changed. Search the folder or list drafts again.");
+      }
+      return { lock, folder, uid };
+    } catch (error) {
+      lock.release();
+      throw error;
+    }
+  }
+
   private async findSpecialFolder(specialUse: string): Promise<string> {
-    if (this.specialFolderCache.has(specialUse)) {
+    if (specialUse !== "\\Drafts" && this.specialFolderCache.has(specialUse)) {
       return this.specialFolderCache.get(specialUse)!;
     }
-    const folders = (await this.imap.list()) ?? [];
-    const match = folders.find((f: any) => f.specialUse === specialUse);
-    // Fall back to the bare name without the backslash prefix (e.g. "Drafts", "Trash")
-    const resolved = match?.path ?? specialUse.replace("\\", "");
+    const match = listedFolder((await this.imap.list()) ?? [], specialUse);
+    if (match.status === "ambiguous") throw new Error(`Ambiguous ${specialUse} folder. Review mailbox folder roles.`);
+    const fallback = specialUse.slice(1);
+    if (match.status === "unavailable") throw new Error(`Folder "${fallback}" cannot be used as ${specialUse}. Review mailbox folder roles.`);
+    // A mailbox can exist without appearing in LIST. Keep the upstream default
+    // for operations, but only report roles actually identified during a probe.
+    const resolved = match.status === "found" ? match.path : fallback;
     this.specialFolderCache.set(specialUse, resolved);
     return resolved;
+  }
+
+  searchPage(filters: SearchFilters) {
+    return searchMailboxPage(this.imap, this.accountKey ?? this.email, filters, (folder, msg) => ({
+      id: this.messageId(folder, msg.uid),
+      from: formatAddress(msg.envelope?.from?.[0]), to: formatAddresses(msg.envelope?.to),
+      subject: msg.envelope?.subject ?? "", snippet: "", date: isoTime(msg.internalDate), headerDate: isoTime(msg.envelope?.date),
+      labels: [], hasAttachments: collectAttachmentNodes(msg.bodyStructure).length > 0,
+      auth: { authenticationResults: parseAuthResults(msg.headers) },
+    }));
   }
 
   async searchMessages(query: string, maxResults: number = 20, folder: string = "INBOX"): Promise<EmailSummary[]> {
@@ -269,14 +366,14 @@ export class ImapProvider implements MailProvider {
       }, { uid: true });
 
       return messages.map((msg: any) => ({
-        id: `${folder}:${msg.uid}`,
+        id: this.messageId(folder, msg.uid),
         from: formatAddress(msg.envelope?.from?.[0]),
         to: formatAddresses(msg.envelope?.to),
         subject: msg.envelope?.subject ?? "",
         snippet: "",
         date: msg.envelope?.date?.toISOString() ?? "",
         labels: [],
-        hasAttachments: (msg.bodyStructure?.childNodes?.length ?? 0) > 0,
+        hasAttachments: collectAttachmentNodes(msg.bodyStructure).length > 0,
         auth: { authenticationResults: parseAuthResults(msg.headers) },
       }));
     } finally {
@@ -354,14 +451,21 @@ export class ImapProvider implements MailProvider {
   }
 
   private async fetchMessage(messageId: string): Promise<EmailMessage> {
-    const { folder, uid } = parseImapMessageId(messageId);
-    const lock = await this.imap.getMailboxLock(folder);
+    const { uid, folder, lock } = await this.lockMessage(messageId);
     try {
-      const meta = await this.imap.fetchOne(uid, {
-        envelope: true, flags: true, bodyStructure: true, uid: true, headers: ["authentication-results"],
-      }, { uid: true });
-      if (!meta) throw new Error(`Message ${messageId} not found`);
+      const validity = this.mailboxValidity();
+      const { rows, flags } = await fetchUidRows(this.imap, [uid], {
+        envelope: true, internalDate: true, bodyStructure: true, headers: ["authentication-results", "date", "in-reply-to", "references"],
+      });
+      const metadata = rows.filter(row => row.uid === uid && row.envelope);
+      if (metadata.length !== 1) throw new Error("Could not identify this message's envelope. Refresh the message.");
+      const meta = metadata[0];
+      const observedFlags = flags.get(uid);
+      const selected = this.imap.mailbox;
+      const inDrafts = messageId.startsWith("draft-") || folder.toLowerCase() === "drafts" ||
+        (selected && selected.specialUse === "\\Drafts") || observedFlags?.has("\\draft");
 
+      if (messageId.startsWith("draft-") && observedFlags?.has("\\deleted")) throw new Error("Draft was removed. List drafts again.");
       const textPart = findReadableTextPart(meta.bodyStructure);
       let body = "";
       let bodyIsHtml = false;
@@ -371,26 +475,37 @@ export class ImapProvider implements MailProvider {
         const dl = await this.imap.download(uid, textPart.part, { uid: true });
         if (dl?.content) body = await readStreamToString(dl.content);
         bodyIsHtml = textPart.html;
-      } else if (!meta.bodyStructure?.childNodes) {
+      } else if (!meta.bodyStructure?.childNodes && !isAttachmentNode(meta.bodyStructure) &&
+        (!meta.bodyStructure || nodeMimeType(meta.bodyStructure).startsWith("text/"))) {
         // Single-part message with no explicit part path.
         const dl = await this.imap.download(uid, "TEXT", { uid: true });
         if (dl?.content) body = await readStreamToString(dl.content);
         bodyIsHtml = nodeMimeType(meta.bodyStructure) === "text/html";
       }
 
+      const recipients = inDrafts ? await this.readDraftRecipients(uid) : {
+        to: formatAddresses(meta.envelope?.to), cc: formatAddresses(meta.envelope?.cc), bcc: formatAddresses(meta.envelope?.bcc),
+      };
+      const replyToAddresses = formatAddresses(meta.envelope?.replyTo);
+      const date = isoTime(meta.envelope?.date);
+      if (this.mailboxValidity() !== validity) throw new Error("Mailbox UIDVALIDITY changed while reading this message.");
       return {
-        id: `${folder}:${uid}`,
+        id: messageId,
         from: formatAddress(meta.envelope?.from?.[0]),
-        to: formatAddresses(meta.envelope?.to),
-        cc: formatAddresses(meta.envelope?.cc),
-        bcc: [],
-        replyTo: formatAddress(meta.envelope?.replyTo?.[0]) || undefined,
+        fromAddresses: (meta.envelope?.from ?? []).flatMap(entry => entry.address ? [entry.address] : []),
+        ...recipients,
+        replyTo: replyToAddresses.join(", ") || undefined,
+        replyToAddresses,
         auth: { authenticationResults: parseAuthResults(meta.headers) },
         subject: meta.envelope?.subject ?? "",
         snippet: body.slice(0, 100),
-        date: meta.envelope?.date?.toISOString() ?? "",
+        date, headerDate: headerValue(meta.headers, "date") || date, receivedAt: isoTime(meta.internalDate),
+        isRead: observedFlags?.has("\\seen"),
+        rfcMessageId: meta.envelope?.messageId,
+        inReplyTo: readableParentId(headerValue(meta.headers, "in-reply-to") || meta.envelope?.inReplyTo),
+        references: headerValue(meta.headers, "references") || undefined,
         labels: [],
-        hasAttachments: (meta.bodyStructure?.childNodes?.length ?? 0) > 0,
+        hasAttachments: collectAttachmentNodes(meta.bodyStructure).length > 0,
         body,
         bodyIsHtml: bodyIsHtml || undefined,
         attachments: extractImapAttachments(meta.bodyStructure),
@@ -400,14 +515,13 @@ export class ImapProvider implements MailProvider {
     }
   }
 
-  private async fetchReplyHeaders(messageId: string): Promise<{ inReplyTo?: string; references?: string }> {
-    const { folder, uid } = parseImapMessageId(messageId);
-    const lock = await this.imap.getMailboxLock(folder);
+  async getReplyHeaders(messageId: string): Promise<{ inReplyTo?: string; references?: string }> {
+    const { uid, lock } = await this.lockMessage(messageId);
     try {
       const meta = await this.imap.fetchOne(uid, { envelope: true, headers: ["references"] }, { uid: true });
       const inReplyTo = meta ? meta.envelope?.messageId : undefined;
       if (!inReplyTo) return {};
-      const references = parseReferences(meta ? meta.headers : undefined);
+      const references = headerValue(meta ? meta.headers : undefined, "references");
       return { inReplyTo, references: references ? `${references} ${inReplyTo}` : inReplyTo };
     } finally {
       lock.release();
@@ -420,10 +534,8 @@ export class ImapProvider implements MailProvider {
   }
 
   async sendMessage(to: string[], subject: string, body: string, options?: SendOptions & { inReplyTo?: string; references?: string }): Promise<string> {
-    // No alias list to check against on plain IMAP/SMTP — the relay is the
-    // authority on which senders it will accept, and it rejects at send time.
     const result = await this.smtp.sendMail({
-      from: options?.from ? stripCRLF(options.from) : this.email,
+      from: imapSender(this.email, this.selfAliases, options?.from),
       to: stripCRLF(to.join(", ")),
       cc: options?.cc ? stripCRLF(options.cc.join(", ")) : undefined,
       bcc: options?.bcc ? stripCRLF(options.bcc.join(", ")) : undefined,
@@ -438,16 +550,11 @@ export class ImapProvider implements MailProvider {
 
   async replyToMessage(messageId: string, body: string, options?: ReplyOptions): Promise<string> {
     const original = await this.fetchMessage(messageId);
-    const replyAddress = original.replyTo || original.from;
-    let to = [replyAddress];
-    let cc = options?.cc;
-    if (options?.replyAll) {
-      const all = replyAllRecipients(replyAddress, original.to, original.cc, [this.email, ...(options.from ? [options.from] : [])]);
-      to = all.to;
-      cc = [...all.cc, ...(options.cc ?? [])];
-    }
+    const { to, cc: derivedCc } = replyRecipients(original, !!options?.replyAll, [this.email, ...this.selfAliases]);
+    const cc = [...derivedCc, ...(options?.cc ?? [])];
+    if (!to.length && !cc.length && !options?.bcc?.length) throw new Error("No reply recipients remain.");
     const subject = ensureReplyPrefix(original.subject);
-    const threading = await this.fetchReplyHeaders(messageId);
+    const threading = await this.getReplyHeaders(messageId);
     return this.sendMessage(to, subject, body, { from: options?.from, cc: cc?.length ? cc : undefined, bcc: options?.bcc, html: options?.html, attachments: options?.attachments, ...threading });
   }
 
@@ -460,22 +567,201 @@ export class ImapProvider implements MailProvider {
     return this.sendMessage(to, subject, fwdBody, { from: options?.from, html: options?.html, attachments: options?.attachments });
   }
 
-  async createDraft(to: string[], subject: string, body: string, options?: DraftOptions): Promise<string> {
-    const threading = options?.inReplyTo ? await this.fetchReplyHeaders(options.inReplyTo) : {};
-    const raw = buildRawMimeMessage({
-      from: options?.from ?? this.email,
-      to, subject, body,
-      cc: options?.cc, bcc: options?.bcc,
-      html: options?.html,
-      attachments: options?.attachments,
-      ...threading,
+  private async appendDraft(folder: string, to: string[], subject: string, body: string,
+    options: DraftOptions | undefined, threading: { inReplyTo?: string; references?: string }, root?: number) {
+    const messageId = `<${randomUUID()}@mailaster.local>`;
+    const content = buildRawMimeMessage({
+      from: imapSender(this.email, this.selfAliases, options?.from), to, subject, body: body.replace(/\r\n|\r|\n/g, "\r\n"),
+      cc: options?.cc, bcc: options?.bcc, html: options?.html, attachments: options?.attachments, ...threading,
+      // Fudan adds blank lines after APPEND. A closing boundary keeps them outside the body.
+      wrapBodyInMultipart: this.preset === "fudan" && !options?.attachments?.length,
     });
+    const prefix = `Message-ID: ${messageId}\r\n` + (root ? `X-MailAster-Draft-Root: <uid.${root}>\r\n` : "");
+    const raw = Buffer.concat([Buffer.from(prefix), content]);
+    const validity = this.mailboxValidity();
+    const result = await this.imap.append(folder, raw, ["\\Draft"]);
+    if (!result) throw new Error("Draft append was not acknowledged. List drafts before retrying.");
+    if (result.uidValidity !== undefined && result.uidValidity.toString() !== validity) {
+      throw new Error("Mailbox UIDVALIDITY changed during APPEND. List drafts again.");
+    }
+    // ImapFlow may infer a UID from the last EXISTS without UIDPLUS. Only
+    // APPENDUID binds the UID to this particular command on a busy mailbox.
+    let uid = result.uidValidity !== undefined ? result.uid : undefined;
+    if (!uid) {
+      const matches = await this.imap.search({ header: { "Message-ID": messageId } }, { uid: true });
+      if (!matches || matches.length !== 1) throw new Error("Could not uniquely identify the appended draft. List drafts before retrying.");
+      const candidate = await this.imap.fetchOne(matches[0], { envelope: true }, { uid: true });
+      if (!candidate || candidate.envelope?.messageId !== messageId) {
+        throw new Error("Could not verify the appended Message-ID. List drafts before retrying.");
+      }
+      uid = matches[0];
+    }
+    return { id: this.messageId(folder, uid, true), uid, raw };
+  }
 
-    const draftsFolder = await this.findSpecialFolder("\\Drafts");
-    const lock = await this.imap.getMailboxLock(draftsFolder);
+  async createDraft(to: string[], subject: string, body: string, options?: DraftOptions): Promise<string> {
+    const threading = options?.inReplyTo ? await this.getReplyHeaders(options.inReplyTo) : {};
+    const folder = await this.findSpecialFolder("\\Drafts");
+    const lock = await this.imap.getMailboxLock(folder);
     try {
-      await this.imap.append(draftsFolder, raw, ["\\Draft"]);
-      return `draft-${Date.now()}`;
+      return (await this.appendDraft(folder, to, subject, body, options, threading)).id;
+    } finally {
+      lock.release();
+    }
+  }
+
+  // APPENDUID can arrive without EXISTS, even after NOOP. A fresh SELECT under
+  // the same lock establishes the sequence bounds without touching any flags.
+  private async checkDraftVersions(root: number, expected: number[]): Promise<void> {
+    const selected = this.imap.mailbox, validity = this.mailboxValidity();
+    const viewChanged = "Draft mailbox view changed during the version scan. List and read drafts again.";
+    if (!selected) throw new Error(viewChanged);
+    const reopen = async () => {
+      const opened = await this.imap.mailboxOpen(selected.path, { readOnly: selected.readOnly });
+      if (opened.path !== selected.path || this.imap.mailbox !== opened || this.mailboxValidity() !== validity ||
+          !Number.isSafeInteger(opened.exists) || opened.exists < 0) throw new Error(viewChanged);
+      return opened;
+    };
+    const box = await reopen(), count = box.exists, uidNext = box.uidNext;
+    const uidAt = async (seq: number) => {
+      const row = await this.imap.fetchOne(seq, { uid: true });
+      if (!row || row.seq !== seq || !Number.isSafeInteger(row.uid) || row.uid < seq || row.uid > 0xffffffff) throw new Error(viewChanged);
+      return row.uid;
+    };
+    const matches = new Set<number>();
+    let changed = false, previousUid = Infinity;
+    const invalidate = () => { changed = true; };
+    this.imap.on("exists", invalidate);
+    this.imap.on("expunge", invalidate);
+    this.imap.on("flags", invalidate);
+    try {
+      // UIDs increase with sequence positions. Locate the first candidate
+      // without downloading headers from older, unrelated drafts.
+      let first = 1, high = Math.min(count + 1, root);
+      while (first < high) {
+        const mid = Math.floor((first + high) / 2);
+        if (await uidAt(mid) < root) first = mid + 1;
+        else high = mid;
+      }
+      const tail = !uidNext && count ? await uidAt(count) : undefined;
+      for (let end = count; end >= first;) {
+        const start = Math.max(first, end - 127);
+        let fragments;
+        try {
+          // Some stores omit a present custom field from HEADER.FIELDS. Use
+          // BODY.PEEK[HEADER] for candidates so an extra sibling cannot hide.
+          fragments = await this.imap.fetchAll(`${start}:${end}`, { uid: true, flags: true, headers: true });
+        } catch { throw new Error("Draft header page read interrupted. List and read drafts again."); }
+        for (const row of mergeHeaderPage(fragments, start, end)) {
+          if (row.uid < root || row.uid >= previousUid) throw new Error("Draft header page returned inconsistent UID order. List and read drafts again.");
+          previousUid = row.uid;
+          if (!hasDeletedFlag(row.flags) && draftRoot(row.headers, row.uid) === root) matches.add(row.uid);
+        }
+        end = start - 1;
+        if (changed || this.imap.mailbox !== box || box.exists !== count || this.mailboxValidity() !== validity) {
+          throw new Error(viewChanged);
+        }
+      }
+      const final = await reopen();
+      const finalUidNext = final.uidNext;
+      const finalTail = tail !== undefined ? await uidAt(count) : undefined;
+      if (changed || this.imap.mailbox !== final || this.mailboxValidity() !== validity || final.exists !== count ||
+          finalUidNext !== uidNext || tail !== finalTail) {
+        throw new Error(viewChanged);
+      }
+      if (expected.some(uid => !matches.has(uid))) throw new Error(`${draftConflict} An expected active version was missing from the scan.`);
+      if (matches.size !== expected.length) throw new Error(`${draftConflict} An extra active version was present in the scan.`);
+    } finally {
+      this.imap.off("exists", invalidate);
+      this.imap.off("expunge", invalidate);
+      this.imap.off("flags", invalidate);
+    }
+  }
+
+  async checkDraftPair(olderId: string, newerId: string) {
+    const account = this.accountKey ?? this.email;
+    const older = decodeImapId(olderId, account, false);
+    const newer = decodeImapId(newerId, account, false);
+    if (older.uid >= newer.uid || older.folder !== newer.folder || !older.uidValidity || older.uidValidity !== newer.uidValidity ||
+        older.folder !== await this.findSpecialFolder("\\Drafts")) {
+      throw new Error("Expected two ordered versioned IDs in the same Drafts folder.");
+    }
+    const lock = await this.imap.getMailboxLock(older.folder, { readOnly: true });
+    try {
+      const box = this.imap.mailbox;
+      if (!box || !box.readOnly || this.mailboxValidity() !== older.uidValidity) throw new Error("Read-only draft identity check failed.");
+      const report = await checkDraftSources(this.imap, older.uid, newer.uid, [this.email, ...this.selfAliases].map(email => email.toLowerCase()), collectAttachmentNodes);
+      if (this.mailboxValidity() !== older.uidValidity) throw new Error("Draft mailbox identity changed.");
+      return report;
+    } finally { lock.release(); }
+  }
+
+  private async currentDraft(uid: number) {
+    const msg = await this.imap.fetchOne(uid, { uid: true, source: true, flags: true }, { uid: true });
+    if (!msg || msg.uid !== uid || !msg.source || hasDeletedFlag(msg.flags)) throw new Error("Draft version is no longer available. List drafts again.");
+    const crlf = msg.source.indexOf("\r\n\r\n"), lf = msg.source.indexOf("\n\n");
+    const boundary = crlf < 0 ? lf : lf < 0 ? crlf : Math.min(crlf, lf);
+    if (boundary < 0) throw new Error("Draft source is missing its MIME header boundary. Reopen the draft.");
+    const headers = msg.source.subarray(0, boundary + (boundary === crlf ? 4 : 2));
+    const root = draftRoot(headers, uid);
+    await this.checkDraftVersions(root, [uid]);
+    return { root, source: msg.source, threading: { inReplyTo: headerValue(headers, "in-reply-to"), references: headerValue(headers, "references") } };
+  }
+
+  private async deleteDraftUid(uid: number): Promise<void> {
+    // ImapFlow falls back to mailbox-wide EXPUNGE without UIDPLUS.
+    if (!this.imap.capabilities.has("UIDPLUS")) {
+      if (this.imap.capabilities.has("MOVE")) {
+        const trash = await this.findSpecialFolder("\\Trash");
+        if (await this.imap.messageMove(uid, trash, { uid: true })) return;
+      }
+      throw new Error("This server cannot remove this draft individually. Reconcile it in the mailbox.");
+    }
+    if (!await this.imap.messageDelete(uid, { uid: true })) throw new Error("Draft cleanup failed. Reconcile the mailbox copies.");
+  }
+
+  async updateDraft(draftId: string, to: string[], subject: string, body: string, options?: DraftOptions): Promise<string> {
+    const { lock, folder, uid } = await this.lockMessage(draftId, true);
+    try {
+      if (!this.imap.capabilities.has("UIDPLUS") && !this.imap.capabilities.has("MOVE")) {
+        throw new Error("This server cannot clean up an individual draft after replacement. Edit this draft in the mailbox.");
+      }
+      const previous = await this.currentDraft(uid);
+      const next = await this.appendDraft(folder, to, subject, body, options, previous.threading, previous.root);
+      const saved = await this.imap.fetchOne(next.uid, { source: true }, { uid: true });
+      if (!saved || !saved.source || !matchesAppendedDraft(next.raw, saved.source, this.email.split("@").at(-1))) {
+        throw new Error("Replacement draft could not be verified. List and read both versions.");
+      }
+      await this.checkDraftVersions(previous.root, [uid, next.uid]);
+      await this.deleteDraftUid(uid);
+      await this.checkDraftVersions(previous.root, [next.uid]);
+      return next.id;
+    } finally {
+      lock.release();
+    }
+  }
+
+  async readDraftSource(draftId: string): Promise<Buffer> {
+    const { lock, uid } = await this.lockMessage(draftId, true);
+    try {
+      return (await this.currentDraft(uid)).source;
+    } finally {
+      lock.release();
+    }
+  }
+
+  async removeDraftVersion(draftId: string, expectedFingerprint?: string): Promise<void> {
+    const { lock, uid } = await this.lockMessage(draftId, true);
+    try {
+      if (expectedFingerprint) {
+        const message = await this.imap.fetchOne(uid, { source: true }, { uid: true });
+        if (!message) return; // Already cleaned by the server or an earlier repair.
+        if (!message.source || createHash("sha256").update(message.source).digest("hex") !== expectedFingerprint) {
+          throw new Error("The draft no longer matches the submitted version. Review the mailbox.");
+        }
+      }
+      await this.deleteDraftUid(uid);
+      if (await this.imap.fetchOne(uid, { uid: true }, { uid: true })) throw new Error("Draft cleanup incomplete. Recheck the draft folder.");
     } finally {
       lock.release();
     }
@@ -483,20 +769,10 @@ export class ImapProvider implements MailProvider {
 
   async trashMessages(messageIds: string[]): Promise<void> {
     const trashFolder = await this.findSpecialFolder("\\Trash");
-    // Group by source folder so each mailbox is opened once.
-    const byFolder = new Map<string, number[]>();
-    for (const raw of messageIds) {
-      const { folder, uid } = parseImapMessageId(raw);
-      const list = byFolder.get(folder) ?? [];
-      list.push(uid);
-      byFolder.set(folder, list);
-    }
-    for (const [folder, uids] of byFolder) {
-      const lock = await this.imap.getMailboxLock(folder);
+    for (const messageId of messageIds) {
+      const { uid, lock } = await this.lockMessage(messageId);
       try {
-        for (const uid of uids) {
-          await this.imap.messageMove(uid, trashFolder, { uid: true });
-        }
+        await this.imap.messageMove(uid, trashFolder, { uid: true });
       } finally {
         lock.release();
       }
@@ -521,9 +797,8 @@ export class ImapProvider implements MailProvider {
   }
 
   async modifyLabels(messageId: string, add: string[], remove: string[]): Promise<void> {
-    const { folder, uid } = parseImapMessageId(messageId);
     const { addFlags, removeFlags } = resolveImapFlags(add, remove);
-    const lock = await this.imap.getMailboxLock(folder);
+    const { uid, lock } = await this.lockMessage(messageId);
     try {
       if (addFlags.length) await this.imap.messageFlagsAdd(uid, addFlags, { uid: true });
       if (removeFlags.length) await this.imap.messageFlagsRemove(uid, removeFlags, { uid: true });
@@ -538,40 +813,43 @@ export class ImapProvider implements MailProvider {
     }
   }
 
-  async downloadAttachment(messageId: string, attachmentId: string): Promise<{ filename: string; data: Buffer; mimeType: string }> {
-    const { folder, uid } = parseImapMessageId(messageId);
-    const lock = await this.imap.getMailboxLock(folder);
+  async downloadAttachment(messageId: string, attachmentId: string) {
+    const { folder, uid, lock } = await this.lockMessage(messageId);
     try {
       const meta = await this.imap.fetchOne(uid, { bodyStructure: true, uid: true }, { uid: true });
-      if (!meta) throw new Error(`Message ${messageId} not found`);
-
-      // Accept either the IMAP part path (e.g. "2") or the attachment filename.
-      // read_email renders both — users naturally reach for the filename, which
-      // historically failed because findBodyNode only matched on part path.
+      if (!meta) throw new Error("Message no longer available. Search the folder again.");
       const candidates = collectAttachmentNodes(meta.bodyStructure);
-      const node =
-        findBodyNode(meta.bodyStructure, attachmentId) ??
-        candidates.find((n) => attachmentFilename(n) === attachmentId);
+      const byName = candidates.filter(n => attachmentFilename(n) === attachmentId);
+      const byPart = candidates.find(n => n.part === attachmentId);
+      if (!byPart && byName.length > 1) throw new Error("Multiple attachments share that filename. Use the MIME part ID from read_email.");
+      const node = byPart ?? byName[0];
       if (!node) {
-        const available = candidates
-          .map((n) => attachmentFilename(n) ?? n.part)
-          .filter(Boolean)
-          .join(", ") || "(none)";
+        const available = candidates.map(n => attachmentFilename(n) ?? n.part).join(", ") || "(none)";
         throw new Error(`Attachment "${attachmentId}" not found. Available: ${available}`);
       }
-
-      const partPath = node.part;
-      const dl = await this.imap.download(uid, partPath, { uid: true });
-      if (!dl?.content) throw new Error(`Attachment ${attachmentId} could not be downloaded`);
-      const data = await readStreamToBuffer(dl.content);
-
-      const filename = dl.meta?.filename
-        ?? attachmentFilename(node)
-        ?? `attachment-${partPath}`;
-      const mimeType = dl.meta?.contentType
-        ?? nodeMimeType(node)
-        ?? "application/octet-stream";
-      return { filename, data, mimeType };
+      const size = node.size;
+      if (!Number.isSafeInteger(size) || size < 0 || size > 4 * MAX_ATTACHMENT_BYTES) {
+        throw new Error("Missing or excessive encoded attachment size.");
+      }
+      const encoding = (node.encoding ?? "7bit").toLowerCase();
+      if (!["base64", "quoted-printable", "7bit", "8bit", "binary"].includes(encoding)) {
+        throw new Error("Unsupported attachment transfer encoding.");
+      }
+      if (!["base64", "quoted-printable"].includes(encoding) && size > MAX_ATTACHMENT_BYTES) {
+        throw new Error("Attachment exceeds the 25 MiB limit.");
+      }
+      const encoded = await fetchAttachmentBody(this.imap, uid, node.part, size);
+      let data: Buffer = encoded;
+      if (encoding === "base64") {
+        const ascii = encoded.toString("latin1").replace(/[\r\n\t ]/g, "");
+        if (ascii.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(ascii)) throw new Error("Invalid base64 attachment.");
+        data = Buffer.from(ascii, "base64");
+      } else if (encoding === "quoted-printable") {
+        data = decodeQuotedPrintable(encoded.toString("latin1"));
+      }
+      if (data.length > MAX_ATTACHMENT_BYTES) throw new Error("Attachment exceeds the 25 MiB limit.");
+      return { filename: attachmentFilename(node) || `attachment-${node.part}`, data,
+        mimeType: nodeMimeType(node) || "application/octet-stream", partId: node.part as string, messageKey: this.messageId(folder, uid) };
     } finally {
       lock.release();
     }
@@ -597,14 +875,14 @@ export class ImapProvider implements MailProvider {
         envelope: true, flags: true, bodyStructure: true, uid: true, headers: ["authentication-results"],
       }, { uid: true });
       const recent: EmailSummary[] = messages.map((msg: any) => ({
-        id: `INBOX:${msg.uid}`,
+        id: this.messageId("INBOX", msg.uid),
         from: formatAddress(msg.envelope?.from?.[0]),
         to: formatAddresses(msg.envelope?.to),
         subject: msg.envelope?.subject ?? "",
         snippet: "",
         date: msg.envelope?.date?.toISOString() ?? "",
         labels: [],
-        hasAttachments: (msg.bodyStructure?.childNodes?.length ?? 0) > 0,
+        hasAttachments: collectAttachmentNodes(msg.bodyStructure).length > 0,
         auth: { authenticationResults: parseAuthResults(msg.headers) },
       }));
       return { total, unread, recent };
@@ -614,19 +892,25 @@ export class ImapProvider implements MailProvider {
   }
 
   async markRead(messageId: string, read: boolean): Promise<void> {
-    const { folder, uid } = parseImapMessageId(messageId);
-    const lock = await this.imap.getMailboxLock(folder);
+    const { uid, lock } = await this.lockMessage(messageId);
     try {
-      if (read) await this.imap.messageFlagsAdd(uid, ["\\Seen"], { uid: true });
-      else await this.imap.messageFlagsRemove(uid, ["\\Seen"], { uid: true });
+      const validity = this.mailboxValidity();
+      const stored = read
+        ? await this.imap.messageFlagsAdd(uid, ["\\Seen"], { uid: true })
+        : await this.imap.messageFlagsRemove(uid, ["\\Seen"], { uid: true });
+      if (!stored) throw new Error("The IMAP server did not confirm the read flag update. Check this message's current status.");
+      if (this.mailboxValidity() !== validity) throw new Error("Mailbox UIDVALIDITY changed during STORE. Refresh this message's status.");
+      const flags = await readUidFlags(this.imap, [uid]);
+      if (flags.get(uid) !== read) {
+        throw new Error("Could not verify the read flag on this message. Refresh its status.");
+      }
     } finally {
       lock.release();
     }
   }
 
   async starMessage(messageId: string, starred: boolean): Promise<void> {
-    const { folder, uid } = parseImapMessageId(messageId);
-    const lock = await this.imap.getMailboxLock(folder);
+    const { uid, lock } = await this.lockMessage(messageId);
     try {
       if (starred) await this.imap.messageFlagsAdd(uid, ["\\Flagged"], { uid: true });
       else await this.imap.messageFlagsRemove(uid, ["\\Flagged"], { uid: true });
@@ -636,9 +920,8 @@ export class ImapProvider implements MailProvider {
   }
 
   async archiveMessage(messageId: string): Promise<void> {
-    const { folder, uid } = parseImapMessageId(messageId);
     const archive = await this.findSpecialFolder("\\Archive");
-    const lock = await this.imap.getMailboxLock(folder);
+    const { uid, lock } = await this.lockMessage(messageId);
     try {
       await this.imap.messageMove(uid, archive, { uid: true });
     } finally {
@@ -650,18 +933,23 @@ export class ImapProvider implements MailProvider {
     const drafts = await this.findSpecialFolder("\\Drafts");
     const lock = await this.imap.getMailboxLock(drafts);
     try {
+      const validity = this.mailboxValidity();
       const uids = await this.listRecentUids(maxResults);
       if (uids.length === 0) return [];
       const messages = await this.imap.fetchAll(uids, {
-        envelope: true, uid: true, internalDate: true,
+        envelope: true, uid: true, internalDate: true, headers: true,
       }, { uid: true });
-      return messages.map((msg: any) => ({
-        id: `${drafts}:${msg.uid}`,
-        subject: msg.envelope?.subject ?? "",
-        to: formatAddresses(msg.envelope?.to),
-        snippet: "",
-        updatedAt: (msg.internalDate ?? msg.envelope?.date)?.toISOString?.() ?? "",
-      }));
+      const summaries: DraftSummary[] = [];
+      for (const msg of messages) {
+        if (!msg.envelope || !uids.includes(msg.uid)) continue;
+        const { to } = msg.headers ? draftRecipients(msg.headers) : await this.readDraftRecipients(msg.uid);
+        summaries.push({
+          id: this.messageId(drafts, msg.uid, true), subject: msg.envelope.subject ?? "", to, snippet: "",
+          updatedAt: isoTime(msg.internalDate ?? msg.envelope.date) || "",
+        });
+      }
+      if (this.mailboxValidity() !== validity) throw new Error("Mailbox UIDVALIDITY changed while listing drafts.");
+      return summaries;
     } finally {
       lock.release();
     }
@@ -683,71 +971,57 @@ export class ImapProvider implements MailProvider {
     }
   }
 
+  private async readDraftRecipients(uid: number) {
+    const validity = this.mailboxValidity();
+    const msg = await this.imap.fetchOne(uid, { uid: true, headers: true }, { uid: true });
+    if (!msg || msg.uid !== uid || !msg.headers || this.mailboxValidity() !== validity) {
+      throw new Error("Could not verify the draft recipient headers. Reopen the draft.");
+    }
+    return draftRecipients(msg.headers);
+  }
+
   async getDraftRecipients(draftId: string): Promise<string[]> {
-    const { folder, uid } = parseImapMessageId(draftId);
-    const lock = await this.imap.getMailboxLock(folder);
+    const { uid, lock } = await this.lockMessage(draftId, true);
     try {
-      const msg: any = await this.imap.fetchOne(uid, { envelope: true, uid: true }, { uid: true });
-      if (!msg) throw new Error(`Draft ${draftId} not found`);
-      return [...formatAddresses(msg.envelope?.to), ...formatAddresses(msg.envelope?.cc), ...formatAddresses(msg.envelope?.bcc)];
+      const { to, cc, bcc } = await this.readDraftRecipients(uid);
+      return [...to, ...cc, ...bcc];
     } finally {
       lock.release();
     }
   }
 
-  // An edited IMAP draft is a new message with a new UID; size and envelope
-  // guard against a server that reuses one.
   async draftFingerprint(draftId: string): Promise<string> {
-    const { folder, uid } = parseImapMessageId(draftId);
-    const lock = await this.imap.getMailboxLock(folder);
-    try {
-      const msg: any = await this.imap.fetchOne(uid, { envelope: true, size: true, uid: true }, { uid: true });
-      if (!msg) throw new Error(`Draft ${draftId} not found`);
-      const env = msg.envelope ?? {};
-      return createHash("sha256").update(JSON.stringify([folder, uid, msg.size, env.messageId, env.subject, env.to, env.cc, env.bcc])).digest("hex");
-    } finally {
-      lock.release();
-    }
+    return createHash("sha256").update(await this.readDraftSource(draftId)).digest("hex");
+  }
+
+  async submitPrepared(message: PreparedDelivery): Promise<SmtpResult> {
+    imapSender(this.email, this.selfAliases, message.envelope.from);
+    return sendPrepared(this.smtp, message);
+  }
+
+  async inspectArchive(identity: ArchiveIdentity, handle?: string) {
+    const sent = await this.findSpecialFolder("\\Sent");
+    if (handle === undefined) return inspectSentArchive(this.imap, sent, identity);
+    if (!handle.startsWith("imap-")) throw new Error("A scoped Sent message handle is required.");
+    const candidate = decodeImapId(handle, this.accountKey ?? this.email, false);
+    if (candidate.folder !== sent || !candidate.uidValidity) throw new Error("Candidate is outside Sent.");
+    return inspectSentArchive(this.imap, sent, identity, {uid:candidate.uid,uidValidity:candidate.uidValidity});
+  }
+
+  async archiveDelivery(message: PreparedDelivery, mode: "server" | "append"): Promise<boolean> {
+    const sent = await this.findSpecialFolder("\\Sent");
+    return archiveSentCopy(this.imap, sent, message, mode);
   }
 
   async sendDraft(draftId: string): Promise<string> {
-    const { folder, uid } = parseImapMessageId(draftId);
-    // Only the Drafts folder may be sent from; otherwise any received message
-    // could be relayed as if the account had written it.
-    const draftsFolder = await this.findSpecialFolder("\\Drafts");
-    if (folder !== draftsFolder) throw new Error(`${draftId} is not in the Drafts folder (${draftsFolder}); only drafts can be sent.`);
-    const lock = await this.imap.getMailboxLock(folder);
-    let rawSource: Buffer;
-    let envelope: any;
-    try {
-      const msg: any = await this.imap.fetchOne(uid, { source: true, envelope: true, uid: true }, { uid: true });
-      if (!msg || !msg.source) throw new Error(`Draft ${draftId} not found`);
-      rawSource = msg.source;
-      envelope = msg.envelope;
-    } finally {
-      lock.release();
-    }
-
-    const to = formatAddresses(envelope?.to);
-    const cc = formatAddresses(envelope?.cc);
-    const bcc = formatAddresses(envelope?.bcc);
-    const result = await this.smtp.sendMail({
-      from: stripCRLF(this.email),
-      to: stripCRLF(to.join(", ")),
-      cc: cc.length ? stripCRLF(cc.join(", ")) : undefined,
-      bcc: bcc.length ? stripCRLF(bcc.join(", ")) : undefined,
-      raw: rawSource,
-    });
-
-    // Remove sent draft from Drafts folder
-    const cleanupLock = await this.imap.getMailboxLock(folder);
-    try {
-      await this.imap.messageDelete(uid, { uid: true });
-    } finally {
-      cleanupLock.release();
-    }
-
-    return result.messageId ?? "";
+    const raw = await this.readDraftSource(draftId);
+    const { to, cc, bcc } = draftRecipients(raw);
+    const draft = await this.readMessage(draftId);
+    const prepared = prepareDelivery(raw, imapSender(this.email, this.selfAliases, draft.from || undefined), [...to, ...cc, ...bcc], this.preset);
+    const result = await this.submitPrepared(prepared);
+    if (result.status !== "accepted" && result.status !== "partial") throw new Error(`SMTP ${result.status}`);
+    await this.removeDraftVersion(draftId);
+    return prepared.messageId;
   }
 
   async countUnreadByLabel(): Promise<UnreadCount[]> {
@@ -778,8 +1052,7 @@ export class ImapProvider implements MailProvider {
   }
 
   async exportMessage(messageId: string): Promise<ExportedMessage> {
-    const { folder, uid } = parseImapMessageId(messageId);
-    const lock = await this.imap.getMailboxLock(folder);
+    const { uid, lock } = await this.lockMessage(messageId);
     try {
       const msg: any = await this.imap.fetchOne(uid, { source: true, uid: true }, { uid: true });
       if (!msg || !msg.source) throw new Error(`Message ${messageId} not found`);
@@ -808,14 +1081,14 @@ export class ImapProvider implements MailProvider {
         envelope: true, flags: true, bodyStructure: true, uid: true, headers: ["authentication-results"],
       }, { uid: true });
       return messages.map((msg: any) => ({
-        id: `${folder}:${msg.uid}`,
+        id: this.messageId(folder, msg.uid),
         from: formatAddress(msg.envelope?.from?.[0]),
         to: formatAddresses(msg.envelope?.to),
         subject: msg.envelope?.subject ?? "",
         snippet: "",
         date: msg.envelope?.date?.toISOString() ?? "",
         labels: [],
-        hasAttachments: (msg.bodyStructure?.childNodes?.length ?? 0) > 0,
+        hasAttachments: collectAttachmentNodes(msg.bodyStructure).length > 0,
         auth: { authenticationResults: parseAuthResults(msg.headers) },
       }));
     } finally {

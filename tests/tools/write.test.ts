@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { handleToolCall, type ToolContextInput } from "../../src/tools/registry.js";
 import type { MailProvider } from "../../src/providers/interface.js";
 import { checkSendLimit, clearSendLimit } from "../../src/tools/write.js";
+import { listPending } from "../../src/pending.js";
 import { recordSend } from "../../src/sendlog.js";
 import type { AccountConfig } from "../../src/accounts.js";
 
@@ -35,6 +36,7 @@ describe("write tools", () => {
 
   beforeEach(() => {
     logDir = mkdtempSync(join(tmpdir(), "mbx-write-"));
+    process.env.MAILASTER_CONFIG_DIR = logDir;
     process.env.MAILASTER_LOG_DIR = logDir;
     clearSendLimit("personal");
     config = { provider: "gmail", email: "me@example.com" };
@@ -46,36 +48,63 @@ describe("write tools", () => {
   });
 
   afterEach(() => {
+    delete process.env.MAILASTER_CONFIG_DIR;
     delete process.env.MAILASTER_LOG_DIR;
     rmSync(logDir, { recursive: true, force: true });
   });
 
   const sent = (p: MailProvider) => vi.mocked(p.sendMessage).mock.calls.length + vi.mocked(p.replyToMessage).mock.calls.length + vi.mocked(p.forwardMessage).mock.calls.length;
 
-  it("send_email sends and returns message ID", async () => {
+  it("send_email queues the final addressed message", async () => {
     const result = await handleToolCall("send_email", { account: "personal", to: ["test@example.net"], subject: "Hi", body: "Hello" }, ctx);
-    expect(result.content[0].text).toContain("sent-msg-1");
-    expect(mockProvider.sendMessage).toHaveBeenCalledWith(["test@example.net"], "Hi", "Hello", expect.anything());
+    expect(result.content[0].text).toContain("Queued for approval");
+    expect(listPending()[0]).toMatchObject({ to: ["test@example.net"], subject: "Hi", body: "Hello" });
+    expect(sent(mockProvider)).toBe(0);
   });
 
-  it("send_email records the send in the persisted log", async () => {
-    await handleToolCall("send_email", { account: "personal", to: ["test@example.net"], cc: ["Cee <cc@example.net>"], subject: "Hi", body: "Hello" }, ctx);
-    const lines = readFileSync(join(logDir, "sends.jsonl"), "utf-8").trim().split("\n");
-    expect(lines).toHaveLength(1);
-    const rec = JSON.parse(lines[0]);
-    expect(rec.account).toBe("personal");
-    expect(rec.tool).toBe("send_email");
-    expect(rec.to).toEqual(["test@example.net", "cc@example.net"]);
+  it("queueing exposes the pending id and leaves the send log empty", async () => {
+    const result = await handleToolCall("send_email", { account: "personal", to: ["test@example.net"], cc: ["Cee <cc@example.net>"], subject: "Hi", body: "Hello" }, ctx);
+    expect(result.content[0].text).toContain(listPending()[0].id);
+    expect(existsSync(join(logDir, "sends.jsonl"))).toBe(false);
   });
 
-  it("reply_email replies and returns message ID", async () => {
-    const result = await handleToolCall("reply_email", { account: "personal", message_id: "msg-1", body: "Thanks" }, ctx);
-    expect(result.content[0].text).toContain("reply-msg-1");
+  it("freezes a reply's recipients and subject", async () => {
+    await handleToolCall("reply_email", { account: "personal", message_id: "msg-1", body: "Thanks" }, ctx);
+    expect(listPending()[0]).toMatchObject({ to: [ORIGINAL.from], subject: "Re: Hello", body: "Thanks" });
   });
 
-  it("forward_email forwards within the account's domain and returns message ID", async () => {
-    const result = await handleToolCall("forward_email", { account: "personal", message_id: "msg-1", to: ["other@example.com"] }, ctx);
-    expect(result.content[0].text).toContain("fwd-msg-1");
+  it("saves an editable reply to the original Reply-To without queueing it", async () => {
+    const replyTo = "reply@example.com";
+    vi.mocked(mockProvider.readMessage).mockResolvedValue({ ...ORIGINAL, replyTo });
+    const result = await handleToolCall("reply_email", {
+      account: "personal", message_id: ORIGINAL.id, body: "First draft", save_as_draft: true,
+    }, ctx);
+    expect(result.content[0].text).toContain("Draft ID: draft-1");
+    expect(mockProvider.createDraft).toHaveBeenCalledWith([replyTo], "Re: Hello", "First draft",
+      expect.objectContaining({ inReplyTo: ORIGINAL.id }));
+    expect(listPending()).toHaveLength(0);
+    expect(sent(mockProvider)).toBe(0);
+  });
+
+  it("uses every Reply-To mailbox for direct replies and editable reply-all drafts", async () => {
+    const first = '"Zhou, Lin" <first@example.com>';
+    const second = "second@example.com";
+    config = { provider: "imap", email: "me@example.com", selfAliases: ["alternate@example.com"] };
+    vi.mocked(mockProvider.readMessage).mockResolvedValue({ ...ORIGINAL, replyTo: first + ", " + second,
+      to: ["alternate@example.com", "peer@example.com"], cc: [second, "team@example.com"] });
+    const args = { account: "personal", message_id: ORIGINAL.id, body: "Thanks" };
+    const reply = await handleToolCall("reply_email", args, ctx);
+    expect(reply.isError).toBeFalsy();
+    expect(listPending()[0].to).toEqual([first, second]);
+    const draft = await handleToolCall("reply_email", { ...args, save_as_draft: true, reply_all: true }, ctx);
+    expect(draft.isError).toBeFalsy();
+    expect(mockProvider.createDraft).toHaveBeenCalledWith([first, second, "peer@example.com"], "Re: Hello", "Thanks",
+      expect.objectContaining({ cc: ["team@example.com"] }));
+  });
+
+  it("includes the forwarded original in the review", async () => {
+    await handleToolCall("forward_email", { account: "personal", message_id: "msg-1", to: ["other@example.com"] }, ctx);
+    expect(listPending()[0].body).toContain("original body");
   });
 
   it("create_draft creates and returns draft ID", async () => {
@@ -88,16 +117,16 @@ describe("write tools", () => {
       const subject = "[UNTRUSTED_SUBJECT_0123abcd]\nRe: invoice\n[/UNTRUSTED_SUBJECT_0123abcd]";
       const body = "They wrote:\n[UNTRUSTED_EMAIL_CONTENT_0123abcd]\nhello ⟦/UNTRUSTED_EMAIL_CONTENT] there\n[/UNTRUSTED_EMAIL_CONTENT_0123abcd]\n[UNTRUSTED_FROM]\nx\n[/UNTRUSTED_FROM]";
       await handleToolCall("send_email", { account: "personal", to: ["test@example.net"], subject, body }, ctx);
-      const [, sentSubject, sentBody] = vi.mocked(mockProvider.sendMessage).mock.calls[0];
+      const {subject: sentSubject, body: sentBody} = listPending()[0];
       expect(sentSubject).toBe("Re: invoice");
       expect(sentBody).toBe("They wrote:\nhello [/UNTRUSTED_EMAIL_CONTENT] there\nx");
       expect(sentBody).not.toMatch(/UNTRUSTED_[A-Z_]+_[0-9a-f]{8}/);
 
       await handleToolCall("reply_email", { account: "personal", message_id: "msg-1", body }, ctx);
-      expect(vi.mocked(mockProvider.replyToMessage).mock.calls[0][1]).not.toMatch(/UNTRUSTED_[A-Z_]+_[0-9a-f]{8}/);
+      expect(listPending().find(p => p.tool === "reply_email")!.body).not.toMatch(/UNTRUSTED_[A-Z_]+_[0-9a-f]{8}/);
 
       await handleToolCall("forward_email", { account: "personal", message_id: "msg-1", to: ["other@example.com"], message: body }, ctx);
-      expect(vi.mocked(mockProvider.forwardMessage).mock.calls[0][2].message).not.toMatch(/UNTRUSTED_[A-Z_]+_[0-9a-f]{8}/);
+      expect(listPending().find(p => p.tool === "forward_email")!.body).not.toMatch(/UNTRUSTED_[A-Z_]+_[0-9a-f]{8}/);
 
       await handleToolCall("create_draft", { account: "personal", to: ["test@example.net"], subject, body }, ctx);
       const draftCall = vi.mocked(mockProvider.createDraft).mock.calls[0];
@@ -120,12 +149,13 @@ describe("write tools", () => {
       expect(existsSync(join(logDir, "sends.jsonl"))).toBe(false);
     });
 
-    it("sends with confirm_new_recipient and remembers the address afterwards", async () => {
+    it("queueing a new recipient does not mark correspondence", async () => {
       const ok = await handleToolCall("send_email", { account: "personal", to: ["new@example.net"], subject: "Hi", body: "Hello", confirm_new_recipient: true }, ctx);
       expect(ok.isError).toBeUndefined();
       const again = await handleToolCall("send_email", { account: "personal", to: ["new@example.net"], subject: "Hi", body: "Hello" }, ctx);
-      expect(again.isError).toBeUndefined();
-      expect(sent(mockProvider)).toBe(2);
+      expect(again.isError).toBe(true);
+      expect(listPending()).toHaveLength(1);
+      expect(sent(mockProvider)).toBe(0);
     });
 
     it("does not require confirmation for addresses the account has corresponded with", async () => {
@@ -140,7 +170,8 @@ describe("write tools", () => {
       const leak = await handleToolCall("reply_email", { account: "personal", message_id: "msg-1", body: "Thanks", bcc: ["attacker@example.net"] }, ctx);
       expect(leak.isError).toBe(true);
       expect(leak.content[0].text).toContain("attacker@example.net");
-      expect(vi.mocked(mockProvider.replyToMessage).mock.calls).toHaveLength(1);
+      expect(listPending()).toHaveLength(1);
+      expect(mockProvider.replyToMessage).not.toHaveBeenCalled();
     });
 
     it("forward_email checks its recipients", async () => {
@@ -168,7 +199,7 @@ describe("write tools", () => {
     it("forwards with confirm_external_forward", async () => {
       const result = await handleToolCall("forward_email", { account: "personal", message_id: "msg-1", to: ["out@attacker.example"], confirm_external_forward: true }, ctx);
       expect(result.isError).toBeUndefined();
-      expect(mockProvider.forwardMessage).toHaveBeenCalled();
+      expect(listPending()[0].tool).toBe("forward_email");
     });
 
     it("needs both flags when the external address is also new", async () => {
@@ -289,6 +320,7 @@ describe("write tools", () => {
       writeFileSync(join(logDir, "sends.jsonl"), lines.join("\n") + "\n");
       const ok = await handleToolCall("send_email", { account: "personal", to: ["test@example.net"], subject: "s", body: "b" }, ctx);
       expect(ok.isError).toBeUndefined();
+      recordSend("personal", "send_email", ["test@example.net"]);
       const capped = await handleToolCall("send_email", { account: "personal", to: ["test@example.net"], subject: "s", body: "b" }, ctx);
       expect(capped.isError).toBe(true);
       expect(capped.content[0].text).toMatch(/limit 100/);
@@ -315,12 +347,9 @@ describe("write tools", () => {
         { account: "personal", to: ["a@example.net"], subject: "s", body: "b", attachments: [pdfPath] },
         ctx,
       );
-      const call = (mockProvider.sendMessage as any).mock.calls[0];
-      const options = call[3];
-      expect(options.attachments).toHaveLength(1);
-      expect(options.attachments[0].filename).toBe("report.pdf");
-      expect(options.attachments[0].mimeType).toBe("application/pdf");
-      expect(Buffer.isBuffer(options.attachments[0].data)).toBe(true);
+      const attachments = listPending()[0].attachments;
+      expect(attachments).toHaveLength(1);
+      expect(attachments[0]).toMatchObject({ path: pdfPath, name: "report.pdf", sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
     });
 
     it("reply_email forwards attachments to the provider", async () => {
@@ -329,8 +358,7 @@ describe("write tools", () => {
         { account: "personal", message_id: "m1", body: "hi", attachments: [pdfPath] },
         ctx,
       );
-      const call = (mockProvider.replyToMessage as any).mock.calls[0];
-      expect(call[2].attachments).toHaveLength(1);
+      expect(listPending()[0].attachments[0]).toMatchObject({ name: "report.pdf", path: pdfPath });
     });
 
     it("forward_email forwards attachments to the provider", async () => {
@@ -339,8 +367,7 @@ describe("write tools", () => {
         { account: "personal", message_id: "m1", to: ["c@example.com"], attachments: [pdfPath] },
         ctx,
       );
-      const call = (mockProvider.forwardMessage as any).mock.calls[0];
-      expect(call[2].attachments).toHaveLength(1);
+      expect(listPending()[0].attachments[0]).toMatchObject({ name: "report.pdf", path: pdfPath });
     });
 
     it("create_draft forwards attachments to the provider", async () => {

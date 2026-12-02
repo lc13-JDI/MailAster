@@ -1,7 +1,10 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, mkdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { ensureDir, secureWriteFile } from "./security/permissions.js";
+import { randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import type { Preset } from "./auth/presets.js";
+import { ensureDir } from "./security/permissions.js";
 
 // Per-account safety settings. All optional; an account with none of them set
 // behaves as before. They are read from accounts.json and can be set when the
@@ -30,6 +33,13 @@ export interface GmailAccountConfig extends AccountGuards {
 export interface ImapAccountConfig extends AccountGuards {
   provider: "imap";
   email: string;
+  preset?: Preset;
+  accountId?: string;
+  credentialRef?: string;
+  retiredCredentialRefs?: string[];
+  unlinking?: boolean;
+  selfAliases?: string[];
+  sentArchive?: "server" | "append";
   host: string;
   port: number;
   smtpHost: string;
@@ -123,7 +133,45 @@ export class AccountManager {
   }
 
   private save(): void {
-    secureWriteFile(this.configPath, JSON.stringify(this.data, null, 2));
+    const tmp = join(this.configDir, `.accounts-${randomUUID()}`);
+    try {
+      writeFileSync(tmp, JSON.stringify(this.data, null, 2), { mode: 0o600, flag: "wx", flush: true });
+      renameSync(tmp, this.configPath);
+    } finally {
+      if (existsSync(tmp)) unlinkSync(tmp);
+    }
+  }
+
+  refresh(): void {
+    this.data = this.load();
+  }
+
+  // The local UI may be open for minutes. Compare the original binding again inside
+  // the lock before exposing any verified replacement to a running MCP process.
+  changeBinding(alias: string, expected: AccountConfig | undefined, replacement?: ImapAccountConfig): void {
+    if (!ALIAS_PATTERN.test(alias) || Object.hasOwn(Object.prototype, alias)) throw new Error("Invalid account alias.");
+    const lock = join(this.configDir, ".accounts-lock");
+    if (process.platform === "darwin") {
+      // shlock releases stale PID locks when the process that owned one dies.
+      const result = spawnSync("/usr/bin/shlock", ["-p", String(process.pid), "-f", lock], { stdio: "ignore" });
+      if (result.status !== 0) throw new Error("Could not lock the account file. Retry after any other account change finishes.");
+    } else {
+      mkdirSync(lock, { mode: 0o700 });
+    }
+    try {
+      this.refresh();
+      if (JSON.stringify(this.data.accounts[alias]) !== JSON.stringify(expected)) throw new Error("Account binding changed. Reopen account setup.");
+      if (replacement) {
+        validateGuards(replacement);
+        this.data.accounts[alias] = replacement;
+      } else {
+        delete this.data.accounts[alias];
+      }
+      this.save();
+    } finally {
+      if (process.platform === "darwin") unlinkSync(lock);
+      else rmdirSync(lock);
+    }
   }
 
   listAccounts(): Record<string, AccountConfig> {
@@ -132,7 +180,7 @@ export class AccountManager {
 
   getAccount(alias: string): AccountConfig {
     const account = this.data.accounts[alias];
-    if (!account) {
+    if (!Object.hasOwn(this.data.accounts, alias) || !account) {
       throw new Error(`Account "${alias}" not found`);
     }
     return account;
