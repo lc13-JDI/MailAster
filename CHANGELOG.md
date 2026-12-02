@@ -1,4 +1,12 @@
-# Changelog
+# MailAster 更新记录
+
+## MailAster 0.1.0-dev.8 · 2026-12-02
+
+首个公开测试版支持 QQ 个人邮箱、复旦大学云邮箱和网易 163。在 Apple 芯片的 Mac 上安装后，可以在 Codex 里查信、下载附件、修改邮箱里的草稿。默认由邮箱主人在 Mac 上核对每封待发邮件并确认发送。[安装与使用说明](README.md)
+
+## 上游 mailbox-mcp 的版本记录
+
+以下保留 mailbox-mcp 的英文发布记录。版本号、命令和功能说明均对应上游项目。[MailAster 采用的上游版本](https://github.com/jgalea/mailbox-mcp/commit/043fcd256db209e8a4d9667b7daadde6fbfb1d99)
 
 ## 0.13.1 — 2026-10-10
 

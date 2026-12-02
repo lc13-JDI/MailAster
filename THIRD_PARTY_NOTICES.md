@@ -2,12 +2,14 @@
 
 本项目继承 Jean Galea 的 mailbox-mcp 源代码，基线为 `043fcd256db209e8a4d9667b7daadde6fbfb1d99`。根目录 [LICENSE](LICENSE) 完整保留上游版权和 MIT 许可；分发本项目源码或其实质部分时应随附该文件。[上游原件](https://github.com/jgalea/mailbox-mcp/blob/043fcd256db209e8a4d9667b7daadde6fbfb1d99/LICENSE)
 
-## 当前依赖的交付方式
+## 安装包内的第三方组件
 
-源码仓库用 package-lock.json 锁定依赖。macOS 本地包交付原生启动器和使用 esbuild 构建的 IMAP worker，Node.js 和 Apple 系统框架由设备提供。包元数据记录源锁文件的 SHA-256，包内 npm-shrinkwrap.json 描述安装产物的依赖树。构建程序根据 esbuild 的实际输入生成 `dist/mailaster-worker-notices.txt`，校验安装版本并附各包的版权、许可和通知。该文件还包含嵌入的 Punycode、Base64、Unicode 和 WHATWG 编码表声明。MailAster 使用 libqp 2.1.1 解码附件，使用 libmime 5.3.8 解码服务端编码的邮件引用标识。两者均使用 MIT 许可。下表列出开发仓库中的运行依赖；随包通知列出实际嵌入 worker 的组件。
+macOS 程序包包含原生启动器和邮件处理程序（worker）。包内的 `dist/mailaster-worker-notices.txt` 按实际编入的组件列出版权与许可，也收录了 Punycode、Base64、Unicode 和 WHATWG 编码表的声明。公开安装器单独复制或下载官方 Node.js 运行时，并在安装目录的 `runtime/LICENSE` 保留其许可。Apple 系统框架由 macOS 提供。
 
-- MCP SDK 与 ImapFlow 使用 MIT。Nodemailer 使用 MIT-0。Google APIs 使用 Apache-2.0，分发修改版时标注变更并保留适用的通知。Google 功能随上游继承，首版产品目标见 SPEC。[SDK 许可](https://github.com/modelcontextprotocol/typescript-sdk/blob/v1.29.0/LICENSE) · [ImapFlow 许可](https://github.com/postalsys/imapflow/blob/v1.3.2/LICENSE.txt) · [Nodemailer 许可](https://github.com/nodemailer/nodemailer/blob/v8.0.5/LICENSE) · [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)
-- `@zone-eu/mailsplit` 5.4.9 选择 MIT。BSD 三条款包含禁止使用原作者名义背书的条件，ISC、MIT、BSD 均按各包要求随附声明。当前锁定的 tr46 0.0.3 在 npm 包元数据声明 MIT，安装包根目录无独立 LICENSE；如捆绑它，需核对版权及 Unicode 数据授权并随包附相应原文。[mailsplit 的 MIT 原文](https://github.com/zone-eu/mailsplit/blob/v5.4.9/LICENSE.MIT) · [url-template 许可](https://github.com/bramstein/url-template/blob/v2.0.8/LICENSE) · [tr46 元数据](https://registry.npmjs.org/tr46/0.0.3)
+源码仓库以 `package-lock.json` 锁定依赖。程序包的 `package.json` 记录源锁文件的 SHA-256，`npm-shrinkwrap.json` 记录安装所需的 npm 依赖。下表列出源码的运行依赖，实际编入 worker 的组件以包内声明为准。邮件附件解码使用 libqp 2.1.1，邮件引用标识解码使用 libmime 5.3.8，两者均采用 MIT 许可。
+
+- MCP SDK 与 ImapFlow 使用 MIT。Nodemailer 使用 MIT-0。上游源码使用的 Google APIs 采用 Apache-2.0，分发修改版时标注变更并保留适用的通知。Google APIs 未编入首个公开测试版的 worker。[SDK 许可](https://github.com/modelcontextprotocol/typescript-sdk/blob/v1.29.0/LICENSE) · [ImapFlow 许可](https://github.com/postalsys/imapflow/blob/v1.3.2/LICENSE.txt) · [Nodemailer 许可](https://github.com/nodemailer/nodemailer/blob/v8.0.5/LICENSE) · [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)
+- MailAster 对 `@zone-eu/mailsplit` 5.4.9 采用其 MIT 许可。BSD 三条款包含禁止使用原作者名义背书的条件，ISC、MIT、BSD 均按各包要求随附声明。tr46 0.0.3 的 npm 元数据标注 MIT，包根目录没有独立的 LICENSE 文件。tr46 未编入首个公开测试版的 worker。[mailsplit 的 MIT 原文](https://github.com/zone-eu/mailsplit/blob/v5.4.9/LICENSE.MIT) · [url-template 许可](https://github.com/bramstein/url-template/blob/v2.0.8/LICENSE) · [tr46 元数据](https://registry.npmjs.org/tr46/0.0.3)
 
 ## 锁定的运行依赖
 

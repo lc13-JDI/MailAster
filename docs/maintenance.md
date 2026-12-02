@@ -1,16 +1,16 @@
 # MailAster 维护与其他客户端
 
-普通用户从[安装与首次使用](../README.md)开始。本文供源码维护者和需要手动配置本地客户端的人使用。除非另有说明，下列开发命令都在仓库根目录执行。
+下列开发命令从仓库根目录执行。日常安装和绑定请见[使用说明](../README.md)。在其他客户端接入已安装的 MailAster，可直接查看[stdio 配置示例](#其他客户端的本地配置)。
 
 ## 公开测试包
 
-公开测试者取得仓库根目录的 `install.command` 与 `distribution/` 中的固定程序包。安装器可复用已核验的 Node，或从 Node.js 官方下载指定运行时，然后将程序和 Codex 插件集成保存在当前用户目录。测试者无需签名密钥。从仓库根目录执行下面的命令，可核对安装包的 SHA-256。
+`install.command` 从 `distribution/` 安装随仓库分发的固定程序包，并将 Codex 插件来源复制到用户的安装目录。dev.8 包内的 README 记录早期开发安装方式，当前安装步骤见[仓库首页](../README.md)。安装器优先复用签名、摘要符合要求且附有许可证的官方 Node.js，否则下载并校验指定版本。要检查随仓库提供的包，运行下方命令。
 
 ```sh
 (cd distribution && shasum -a 256 -c SHA256SUMS)
 ```
 
-本版是 Apple 芯片、macOS 26+ 使用的 `0.1.0-dev.8`。这个文件的 SHA-256 为 `2cfbf88aaaf21c1777d249f0397324378b3d2fc486e9f8caa97ea6c585a45847`。用户安装后，CLI 位于 `~/Library/Application Support/MailAster/bin/mailaster`。手动配置其他客户端时，先把这个路径存入终端变量。
+`0.1.0-dev.8` 面向运行 macOS 26 或更新版本的 Apple 芯片 Mac。包的 SHA-256 为 `2cfbf88aaaf21c1777d249f0397324378b3d2fc486e9f8caa97ea6c585a45847`。用户安装后，CLI 位于 `~/Library/Application Support/MailAster/bin/mailaster`。手动配置其他客户端时，先把这个路径存入终端变量。
 
 ```sh
 mailaster_bin="$HOME/Library/Application Support/MailAster/bin/mailaster"
@@ -20,7 +20,7 @@ mailaster_bin="$HOME/Library/Application Support/MailAster/bin/mailaster"
 
 ## 从源码制作开发包
 
-此本地包适用于 macOS arm64，使用官方签名版 Node.js 22.23.1 和 npm 10。启动器会校验 Node 的代码签名与构建版本；使用其它 Node 版本时请从源码重建。源码构建还需 Xcode Command Line Tools；协议测试另用 Python 3 和 openssl。仓库根目录执行以下命令，可重建和检验固定版本包。
+开发环境使用 macOS arm64、官方签名的 Node.js 22.23.1、npm 10 和 Xcode Command Line Tools。协议测试还需要 Python 3 和 OpenSSL。以下命令构建源码，运行自动化测试，再将生成的开发包安装到隔离目录，检查 CLI 和 stdio 重连。
 
 ```sh
 npm ci --ignore-scripts
@@ -30,7 +30,7 @@ npm run pack:local
 npm run verify:install -- --offline
 ```
 
-上述命令生成开发测试包。要在这台 Mac 长期使用已经绑定的邮箱，维护者首次在仓库运行下面的命令，制作本机固定启动器和安装包。首次打包会创建专用的不可导出签名密钥，保存在本机钥匙串。以后的功能版本用同一把密钥签署；维护者在终端核对当次构建的摘要并通过系统验证。固定启动器内含发布公钥，安装包另带 worker 的签名。首次制作中断后可重跑；若钥匙串已经创建了签名密钥，请在自己的终端用 `sign` 接续。相同版本、相同 worker 已经打包时会核验并复用原包。
+`npm run pack:local` 的开发包位于 `artifacts/`，重建后启动器的签名身份可能变化。发布者首次运行 `enroll` 时，会在本机钥匙串中生成不可导出的签名密钥。后续更新用 `sign` 签署新的 worker。原生启动器保留相同字节，用内置公钥验证 worker，因此常规更新可以沿用已有钥匙串授权。签署时在终端核对构建摘要，并通过系统验证。如果首次登记中断但钥匙串已创建密钥，用 `sign` 接续。已有包的版本与 worker 均相同时，脚本会核验并复用原包。
 
 ```sh
 node scripts/build-local-release.mjs enroll    # 首次制作
@@ -38,7 +38,7 @@ node scripts/build-local-release.mjs enroll    # 首次制作
 node scripts/build-local-release.mjs sign
 ```
 
-安装到当前用户的固定前缀。每次功能升级沿用同一前缀、同一个账号目录和首次登记的启动器。默认账号目录为 `~/.mailaster`；已使用 `MAILASTER_CONFIG_DIR` 的安装继续填写原值。
+固定包输出到 `artifacts/local-publisher/`。若需在开发机手动安装和注册 stdio，可使用以下独立前缀。以后的更新沿用这个前缀、原账号目录和首次登记的启动器。默认账号目录为 `~/.mailaster`，已有安装继续使用原 `MAILASTER_CONFIG_DIR`。用公开安装器装过插件的用户可跳过这段手动注册。
 
 ```sh
 install_dir="$HOME/.local/mailaster"
@@ -50,13 +50,30 @@ mailaster_bin="$install_dir/bin/mailaster"
 codex mcp add mailaster --env "MAILASTER_NODE=$(command -v node)" --env "MAILASTER_CONFIG_DIR=${MAILASTER_CONFIG_DIR:-$HOME/.mailaster}" -- "$mailaster_bin"
 ```
 
-开启新的 Codex 聊天，用「列出 MailAster 已绑定的账号」验证连接。配置使用安装产物的可执行文件。给图形客户端填路径时，先运行 `printf '%s\n' "$mailaster_bin"` 取得绝对路径；若图形客户端无法在 PATH 找到该版 Node，可将环境变量 `MAILASTER_NODE` 设为 `command -v node` 打印的绝对路径。[Codex 的 stdio 配置](https://developers.openai.com/codex/mcp/)
+重开 Codex 聊天，用「列出 MailAster 已绑定的账号」验证连接。手动安装的原生 CLI 默认从 PATH 查找 Node。图形客户端找不到正确版本时，可在其环境设置中用 `MAILASTER_NODE` 指定该官方 Node 的绝对路径。公开安装器的 `bin/mailaster` 会自动选用安装目录中的 Node，图形客户端也可直接调用。[Codex 的 stdio 配置](https://developers.openai.com/codex/mcp/)
+
+如需手动验证隔离邮箱的独立确认窗口，在自己的终端运行 `node tests/integration/manual-approval.mjs`，第一次取消，第二次核对并批准。脚本会检查收件与附件，并清理隔离邮箱。已登录的 Codex CLI 还可运行 `node tests/integration/codex-submission-versions.mjs` 测试多次提交材料与修订，或运行 `node tests/integration/codex-invoices.mjs` 测试按月整理附件。
+
+### 验证公开安装器和 Codex 插件
+
+更新公开程序包时须使用新版本号，同步 `distribution/SHA256SUMS`、`install.command` 和 `scripts/public-macos/install.mjs` 中的文件名与摘要。插件版本在 `codex-marketplace/plugins/mailaster/.codex-plugin/plugin.json`，握手时预期的服务版本在 `scripts/verify-codex-plugin.mjs`。相应的包名与最低系统版本用 `tests/security/public-install.test.ts` 核对。
+
+从 GitHub 下载仓库 ZIP 并解压，然后在源码仓库中运行下方命令，将 `public_checkout` 改为实际解压目录。验收脚本需要原始下载目录，其中不能有 `.git` 或 `node_modules`。它会创建隔离的用户目录和 Codex 配置，运行安装入口，检查插件发现、移走下载文件后的两次空账号连接，以及卸载后账号文件的保留情况。
+
+```sh
+public_checkout="$HOME/Downloads/MailAster-main"
+desktop_codex=$( . ./scripts/public-macos/find-codex.sh && find_codex )
+test_tmp=$(mktemp -d "${TMPDIR:-/tmp}/mailaster-public.XXXXXXXX")
+TMPDIR="$test_tmp" node scripts/verify-codex-plugin.mjs --codex "$desktop_codex" --install "$public_checkout/install.command"
+```
+
+成功后可用 `rmdir "$test_tmp"` 清理空目录。若中断，脚本会打印保留的测试目录。保持同一 `TMPDIR`，将 `--install 路径` 改为 `--resume 保留的测试目录` 即可接续。此脚本通过桌面 Codex 的 app-server 调用工具，测试范围见[公开安装验收记录](../PLAN.md#从公开首页下载后的验收)。
 
 ### 在独立目录验收三家邮箱
 
 在仓库根目录运行 `bash scripts/setup-acceptance-macos.sh`，默认使用本机发布者刚制作的固定版本包。也可显式指定受支持的固定签名包路径；普通逐版本临时签名包通过 `npm run verify:install -- --offline` 做隔离开发测试。验收程序按版本安装；首次验收使用 `~/.mailaster-acceptance/accounts/` 保存账号。已有绑定的验收环境可运行 `bash scripts/setup-acceptance-macos.sh --existing-config /原账号目录 /固定安装包.tgz`，沿用三个别名、钥匙串引用和投递回执。脚本优先采用显式指定的目录，自动查找遇到多套历史绑定时会请你选定原目录。
 
-维护者要在独立 macOS 用户下验收，可以把脚本和对应的本地 `.tgz` 复制到同一目录，再从该目录运行 `bash setup-acceptance-macos.sh ./包文件名.tgz`。账号使用当前登录用户的钥匙串，须在该用户会话中核验。日常用户也可运行同一脚本做并行验收。
+维护者要在独立 macOS 用户下验收，可以把脚本和对应的本地 `.tgz` 复制到同一目录，再从该目录运行 `bash setup-acceptance-macos.sh ./包文件名.tgz`。账号使用当前登录用户的钥匙串，须在该用户会话中核验。
 
 ## 账号与本机确认
 
@@ -74,7 +91,7 @@ codex mcp add mailaster --env "MAILASTER_NODE=$(command -v node)" --env "MAILAST
 
 从旧开发签名首次迁到固定启动器时，在自己的终端对原别名执行 `"$mailaster_bin" account authorize-upgrade 别名`。如 macOS 提示，选择「始终允许」，再用 `"$mailaster_bin" account authorize-upgrade 别名 --check-only` 静默确认。原邮箱授权码和投递回执都沿用。后台读信始终关闭钥匙串弹窗。以后更新经过同一发布者签署的邮件逻辑时，启动器的字节与钥匙串身份保持一致。若更换原生启动器、固定的 Node 运行时或本机发布者身份，需要重新认可新的程序身份。维护者的公钥、固定启动器和签名工具保存在 `~/.local/share/mailaster-publisher/`。
 
-在 Codex 中说「用 campus-test 给我指定的测试收件人建草稿」，核对并要求修改。发送请求返回待确认编号。在自己的终端运行 `"$mailaster_bin" approve 编号`，逐项核对 From、To、Cc、Bcc、主题、最终正文与附件，然后通过系统身份验证。窗口取消或运行 `reject 编号` 即结束这次请求；想再次发同一草稿须重新申请编号。
+在 Codex 中用 campus-test 起草邮件，指定收件地址，并将最终草稿提交确认。MailAster 会返回待确认编号。在自己的终端运行 `"$mailaster_bin" approve 编号`，逐项核对 From、To、Cc、Bcc、主题、最终正文与附件，然后通过系统身份验证。窗口取消或运行 `reject 编号` 即结束这次请求；想再次发同一草稿须重新申请编号。
 
 若希望自己的 QQ、复旦和 163 三个绑定主地址之间直接互发，可以在本机启用这组账号。下面的别名换成自己已绑定的三个别名。
 
@@ -94,7 +111,7 @@ Codex 会先固定新信、回复或已存草稿的最终版本，再用 `submit
 
 QQ、复旦和网易 163 预设默认由服务器保存「已发送」副本，MailAster 在投递后查询该副本。其他 IMAP 账号默认查重后追加副本。本机账号元数据的 `sentArchive` 可设为 `"server"` 或 `"append"`，该选择在新投递回执建立时固定。`repair 编号` 沿用该回执的归档方式，并处理待清理的草稿。核实副本缺失后，可用 `repair 编号 archive` 单独补归档，或用 `repair 编号 cleanup` 单独清理草稿。
 
-QQ 有时会改写邮件的 Message-ID。为核对副本，MailAster 在新发送的 QQ 邮件头写入一次性随机编号 `X-MailAster-Delivery-ID`。只有完整读取已发送文件夹并找到唯一匹配的有效副本，才按这个编号确认归档。服务器移除该编号时，仍可按完整、唯一的原 Message-ID 核验。如果原 Message-ID 也被改写，默认模式保留待核验状态。三家实测结果和 QQ 原信邮件头的核验记录见[首版验收记录](../PLAN.md)。
+QQ 有时会改写邮件的 Message-ID。为核对副本，MailAster 在新发送的 QQ 邮件头写入一次性随机编号 `X-MailAster-Delivery-ID`。只有完整读取已发送文件夹并找到唯一匹配的有效副本，才按这个编号确认归档。服务器移除该编号时，仍可按完整、唯一的原 Message-ID 核验。如果原 Message-ID 也被改写，默认模式保留待核验状态。实测中，QQ 改写了邮件的 Message-ID，已发送副本保留了投递标识，原回执已核对归档。[三家邮箱的归档结果](../PLAN.md#首版本机验收)
 
 若服务商有发件别名，可在本机账号元数据的 `selfAliases` 数组登记，回复全部时自动排除。
 
@@ -108,7 +125,7 @@ QQ 有时会改写邮件的 Message-ID。为核对副本，MailAster 在新发�
 
 要按月整理，可以告诉 Codex 账号、时间范围、目标目录和分类规则。例如「用 campus-test 找 2026 年 11 月收到的发票，按收件月份整理附件。把只有领取链接的邮件单独计数。」本地日期范围可用 `2026-11-01T00:00:00+08:00` 至 `2026-12-01T00:00:00+08:00`，起点包含、终点排除。搜索按页报告已检查的范围；即使当前页为空，也要继续到 `Next cursor: none`。
 
-默认附件目录为 `~/Downloads/mailaster`。要指定其他根目录，将 `MAILASTER_DOWNLOAD_DIR` 设为用户选择的绝对路径，客户端重新启动该 MCP 后生效。在该目录下按月份选择子目录，并使用 `read_email` 返回的 MIME 部件编号下载。工具返回实际路径、文件名、字节数和下载／已存在状态；同名的不同部件分开存放。模型能看到工具返回的发件人、主题、正文、附件清单与路径。附件字节写入本机，按金额等票面字段分类时才使用本地文件工具读取内容。
+默认附件目录为 `~/Downloads/mailaster`。手动注册的客户端可在 MCP 配置里将 `MAILASTER_DOWNLOAD_DIR` 设为其他绝对路径，保存后重新连接。公开安装器在安装时读取目录设置，并将账号、日志和下载目录写入插件配置。在该目录下按月份选择子目录，并使用 `read_email` 返回的 MIME 部件编号下载。工具返回实际路径、文件名、字节数和下载／已存在状态；同名的不同部件分开存放。模型能看到工具返回的发件人、主题、正文、附件清单与路径。附件字节写入本机，按金额等票面字段分类时才使用本地文件工具读取内容。
 
 CLI 的 `tool 工具名` 从标准输入接收 JSON，与 stdio MCP 使用相同参数。例如下面的命令列出本机别名。
 
@@ -118,9 +135,12 @@ printf '%s\n' '{}' | "$mailaster_bin" tool list_accounts
 
 ## 其他客户端的本地配置
 
-以下示例均使用同一个 macOS 安装产物。将 `/absolute/path/to/mailaster` 替换为上文打印的路径。三个配置示例已对照各客户端说明。已实机验收的平台是 macOS 上的 Codex，下面三款客户端尚待分别实机验证。
+以下示例使用公开安装器的 CLI。在终端执行下面两行，得到这台 Mac 上的完整路径。在 JSON 或 YAML 里用输出替换 `/absolute/path/to/mailaster`，保留路径中的空格。三款客户端的示例依据各自官方文档编写，实机验收目前仅覆盖 macOS 上的 Codex。
 
-在自己的终端运行 `node tests/integration/manual-approval.mjs` 可以验证系统确认窗口，第一次取消，第二次核对并批准。脚本会检查收件及附件，并清理隔离邮箱。要在已登录的 Codex CLI 中测试同一人分次交材料和补交修订，运行 `node tests/integration/codex-submission-versions.mjs`。按月整理发票的合成示例可用 `node tests/integration/codex-invoices.mjs` 复跑。
+```sh
+mailaster_bin="$HOME/Library/Application Support/MailAster/bin/mailaster"
+printf '%s\n' "$mailaster_bin"
+```
 
 **Claude Code** 在项目目录执行下列命令，此配置使用 local scope。[Claude Code 官方说明](https://code.claude.com/docs/en/mcp)
 

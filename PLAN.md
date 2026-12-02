@@ -4,7 +4,7 @@
 
 ## 首版本机验收
 
-在一台 Apple 芯片 Mac、官方 Node.js 22.23.1、npm 10 环境中，使用本地 CLI、stdio MCP、Codex 和三个服务商的真实账号完成了以下验证。真实账号数据、邮件和附件留存在测试者本机。
+首版在维护者的一台 Apple 芯片 Mac 上验收，使用官方 Node.js 22.23.1 和 npm 10。A 阶段使用隔离 IMAP/SMTP 服务。B–D 阶段通过本机 CLI、stdio MCP 和 Codex 核对三个服务商的真实账号，并用合成数据检验文件整理等工作流。真实账号资料、邮件和附件保存在本机。
 
 | 阶段 | 通过项 | 验证方式和结果 |
 | --- | --- | --- |
@@ -15,21 +15,22 @@
 
 固定包为 [mailaster-0.1.0-dev.8.tgz](distribution/mailaster-0.1.0-dev.8.tgz)，共 10 个文件。SHA-256 为 `2cfbf88aaaf21c1777d249f0397324378b3d2fc486e9f8caa97ea6c585a45847`。已安装文件与包内内容逐一相同。独立前缀的离线升级、Codex 重连、卸载保留账号以及显式解绑通过。首版最后一次 `npm run build` 成功，`npm test -- --reporter=dot` 通过 56 个文件的 742 项测试。
 
-第二台 Mac 上的首次安装、系统钥匙串提示和真人绑定由公开测试者验证。Windows、Intel Mac 和其他客户端各有独立的兼容性验证范围。
-
-
 ## 第一次公开测试分发
 
-- 固定程序取自上文通过三家邮箱验收的 dev.8。分发目录同时提供原包与 SHA-256。公开仓库保留原作者提交、MIT 文本及依赖声明，维护者的私人实机记录单独留在本机。
+- 公开分发沿用已通过三家邮箱验收的 dev.8，分发目录同时提供固定程序包与 SHA-256。仓库保留原作者提交、MIT 文本及依赖声明，维护者的私人实机记录保存在本机。
 - 下载 GitHub 源码 ZIP，解压后双击根目录 `install.command`。本包要求 Apple 芯片、macOS 26+ 及指定的官方 Node。安装器优先复用并核验本机 Node，另有官方运行时下载路径。插件来自项目附带的本地来源，日常使用无需保留下载目录。
-- [中文安装和使用说明](README.md) · [三家邮箱授权码指南](docs/mailbox-authorization.md) · [维护者与其他客户端](docs/maintenance.md)。公开下载后的试装单独记录；第二台 Mac 的首次真人绑定由外部测试者完成。
+- 安装步骤、各家授权码的获取方式及其他客户端配置分别见[中文使用说明](README.md)、[三家邮箱授权码指南](docs/mailbox-authorization.md)和[维护与其他客户端](docs/maintenance.md)。
 - 在干净检出中运行 `npm ci --ignore-scripts`、`npm run build`、`npm test -- --reporter=dot`。首次回归发现空用户目录没有默认钥匙串，且嵌套检出的临时构建会向上找到另一份依赖。测试现在识别系统明确返回的“没有默认钥匙串”，临时构建目录放在相应检出内。macOS 26.6.2 arm64、官方 Node 22.23.1 复跑，构建成功，57 个文件的 744 项测试全部通过。
 
 ### 从公开首页下载后的验收
 
-- 首次推送前核对了 75 个提交、178 个当前文件与包内全部 10 个文件。匿名打开[公开首页](https://github.com/lc13-JDI/MailAster)，从 README 正文取得[实际下载地址](https://github.com/lc13-JDI/MailAster/archive/refs/heads/main.zip)。已将 ZIP 的完整文件清单、每个 Git blob 的摘要、可执行位和包的 SHA-256 与[本次实装的提交 bb69d96](https://github.com/lc13-JDI/MailAster/commit/bb69d96c97270ad0c34366cfc66587344d4b63ad) 对照，全部相符。
-- 在 Apple 芯片 Mac 上复用官方 Node 22.23.1，以任务专用目录作为临时目录，执行 `node scripts/verify-codex-plugin.mjs --codex "$desktop_codex" --install "$public_checkout/install.command"`。安装入口仅运行一次。带空格的独立用户目录容纳本次试装的程序、Codex 配置、插件缓存、空账号配置和日志。
-- 桌面 Codex 附带的 app-server（CLI 0.171.0-alpha.13.2）在插件未启用时能列出 MailAster 及图标；重复启用后，移走下载目录，两个独立新聊天均完成 stdio 握手，调用 `list_accounts` 得到空账号列表。已有手工注册的模拟项目中，原只读服务保持唯一。实际运行卸载入口后，程序和插件来源已移除，模拟账号文件和保留标记原样可读。
-- 对重复安装另用三个合成用例检验原安装器的文件更新逻辑。相同文件保持原样；更新在第一个文件写入后中断，重跑可按已保存的摘要补齐剩余文件；遇到用户文件冲突会保留原文件和安装记录。这三项测试使用虚拟文件。在同一干净检出再次运行 `npm run build` 与 `npm test -- --reporter=dot`，57 个文件、747 项全部通过。最终记录提交仅涉及本页及该测试文件，已实装的安装入口、插件和 dev.8 包逐字节相同。
-- 试装前后核对日常 Codex、项目配置、原有绑定元数据、安装目录和插件目录，共 13 个对照项，差异为零。此次只通过本机桌面后端调用，桌面插件页实看、首次打开时的系统提示、在第二台 Mac 上手动绑定和阅读第一封测试信留给外部测试者。
-- 本机测试结果见上表。[首次公开提交的 GitHub Actions 运行](https://github.com/lc13-JDI/MailAster/actions/runs/46842494022) 在分配运行环境前终止，云端测试未执行。
+- 首次推送前核对了 75 个提交、当时仓库中的 178 个文件及包内全部 10 个文件。随后匿名打开公开首页，从 README 的链接下载源码 ZIP。文件清单、各文件的 Git blob 摘要、可执行位及程序包的 SHA-256 均与实装的提交 `bb69d96` 相符。[公开首页](https://github.com/lc13-JDI/MailAster) · [README 的下载链接](https://github.com/lc13-JDI/MailAster/archive/refs/heads/main.zip) · [实装提交](https://github.com/lc13-JDI/MailAster/commit/bb69d96c97270ad0c34366cfc66587344d4b63ad)
+- 在 Apple 芯片 Mac 上复用官方 Node 22.23.1，将 `TMPDIR` 指向专用临时目录，执行 `node scripts/verify-codex-plugin.mjs --codex "<桌面版 Codex CLI 的绝对路径>" --install "<公开 ZIP 解压目录>/install.command"`。安装入口仅运行一次。程序、Codex 配置、插件缓存、空账号配置和日志均写入带空格的临时用户目录。
+- 桌面 Codex 附带的 app-server（CLI 0.171.0-alpha.13.2）在插件未安装时能列出 MailAster，返回的图标文件存在。重复启用插件并移走下载目录后，两个独立新聊天均完成 stdio 握手，调用 `list_accounts` 得到空账号列表。已有手工注册的模拟项目中，原只读服务保持唯一。运行卸载入口后，程序和插件来源已移除，模拟账号文件和保留标记原样可读。
+- 用三个合成文件用例检验安装器的更新逻辑。重复安装会保留相同文件。更新在第一个文件写入后中断，重跑可按已保存的摘要补齐剩余文件。遇到文件冲突会保留用户文件和安装记录。在同一干净检出再次运行 `npm run build` 与 `npm test -- --reporter=dot`，57 个文件的 747 项测试全部通过。加入这些测试时，安装入口、插件和 dev.8 程序包与实装版本逐字节相同。
+- 试装前后核对日常 Codex、项目配置、原有绑定元数据、安装目录和插件目录，共 13 个对照项，差异为零。
+- 首次公开提交的 GitHub Actions 运行在分配运行环境前终止，云端测试未执行。[运行记录](https://github.com/lc13-JDI/MailAster/actions/runs/46842494022)
+
+### 尚未验证
+
+桌面插件页的实际显示、第二台 Mac 首次打开时的系统提示与钥匙串授权，以及在该机手动绑定邮箱后阅读第一封测试信，均未实测。Windows、Intel Mac 和其他客户端也未做实机兼容性验收。
