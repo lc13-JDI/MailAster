@@ -30,7 +30,6 @@ static NSDictionary *prompt(NSString *alias, NSString *preset, NSString *current
     return @{@"username":email.stringValue, @"password":secret.stringValue};
 }
 
-extern int confirmMailAsterReview(NSString *review);
 
 static NSDictionary *keychainFailure(OSStatus status) {
     NSString *code;
@@ -153,10 +152,6 @@ NSDictionary *handlePrivateRequest(NSDictionary *request) {
     if ([op isEqual:@"prompt"]) {
         NSDictionary *record = prompt(request[@"alias"], request[@"preset"], request[@"email"]);
         return record ? @{@"value":record} : @{@"error":@"cancelled"};
-    }
-    if ([op isEqual:@"confirm"]) {
-        int outcome = confirmMailAsterReview(request[@"review"]);
-        return outcome == 2 ? @{@"error":@"failed"} : @{@"value":@(outcome == 0)};
     }
     if ([op isEqual:@"authorize-upgrade"]) {
         return upgradeAccess(request, args, foregroundTerminal);

@@ -1,3 +1,4 @@
+import { splitReply, mergeBody } from "../conversation.js";
 import { Readable } from "node:stream";
 import { registerTool } from "./registry.js";
 import { stripFencing } from "../security/sanitize.js";
@@ -301,8 +302,17 @@ registerTool(
     if (isRefusal(gate)) return gate;
     const provider = gate.provider;
     if (provider.updateDraft) {
+      let body=stripFencing(args.body as string);
+      if (provider.type==="imap") {
+        const original=await provider.readMessage(args.draft_id as string);
+        const quote=original.inReplyTo && !original.bodyIsHtml ? splitReply(original.body).quote : undefined;
+        if (quote && !splitReply(body).quote) {
+          if (args.html) throw Error("Keep a plain text reply draft in plain text to preserve its history.");
+          body=mergeBody(body,quote);
+        }
+      }
       const id = await provider.updateDraft(args.draft_id as string, to,
-        stripFencing(args.subject as string), stripFencing(args.body as string), {
+        stripFencing(args.subject as string), body, {
           from: args.from as string | undefined, cc, bcc, html: args.html as boolean | undefined,
           attachments: loadAttachments(args.attachments as string[] | undefined),
         });

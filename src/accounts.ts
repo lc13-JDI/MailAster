@@ -15,7 +15,7 @@ export interface AccountGuards {
   draftsOnly?: boolean;
   allowedRecipients?: string[];
   dailySendLimit?: number;
-  /** "external": sends are queued to disk and only leave after `mailaster approve <id>` in a terminal. */
+  /** Legacy metadata. Every binding now requires a live human chat review. */
   approval?: "external";
   /** What happens to sends once this session has read mail from a sender the account never wrote to. */
   untrustedReadLock?: "approval" | "refuse";

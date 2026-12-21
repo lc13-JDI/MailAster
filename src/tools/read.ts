@@ -86,6 +86,7 @@ registerTool(
       msg.rfcMessageId ? `**Message-ID:** ${f.header(msg.rfcMessageId, "message_id")}` : "",
       msg.inReplyTo ? `**In-Reply-To:** ${f.header(msg.inReplyTo, "in_reply_to")}` : "",
       msg.references ? `**References:** ${f.header(msg.references, "references")}` : "",
+      msg.structure ? `**MIME and header indicators:** plain=${msg.structure.plain} html=${msg.structure.html} message/rfc822=${msg.structure.embedded} inline-images=${msg.structure.inlineImages} list-id=${msg.structure.listId} resent=${msg.structure.resent}` : "",
       msg.attachments.length ? `**Attachments:** ${msg.attachments.map((a) => `${f.header(a.filename, "filename")} (${a.id}) · ${a.size} bytes`).join(", ")}` : "",
       "", f.body(msg.body, msg.bodyIsHtml),
     ].filter(Boolean).join("\n");

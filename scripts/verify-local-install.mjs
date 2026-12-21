@@ -51,7 +51,7 @@ const registration = 'mailaster-install-check';
 const codexHome = join(temporary, 'codex');
 const codexEnv = { PATH: process.env.PATH, CODEX_HOME: codexHome };
 const codex = (...args) => execFileSync('codex', args, { cwd: temporary, env: codexEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-const requiredTools = ['list_accounts', 'search_emails', 'read_email', 'mark_read', 'submit_internal', 'create_draft', 'update_draft', 'send_draft', 'download_attachment'];
+const requiredTools = ['list_accounts', 'search_emails', 'read_email', 'mark_read', 'forward_email', 'create_draft', 'update_draft', 'send_draft', 'download_attachment'];
 
 // Ask Codex itself to initialize the configured server and inventory its tools.
 // Each invocation starts a new app-server and a new native stdio connection.
@@ -257,8 +257,8 @@ async function verify() {
   if (pendingId) {
     assert.equal(readJson(pendingFile).schemaVersion, undefined);
     const result = spawnSync(bin, ['approve', pendingId], { cwd: temporary, env, encoding: 'utf8', timeout: 5000 });
-    assert.equal(result.status, 1);
-    assert.match(result.stdout, /Legacy request/);
+    assert.equal(result.status, 2);
+    assert.match(result.stdout, /Unknown command/);
     assert.deepEqual(readFileSync(pendingFile), originalPending);
   }
   npm('uninstall', '--global', '--prefix', prefix, pkg.name);

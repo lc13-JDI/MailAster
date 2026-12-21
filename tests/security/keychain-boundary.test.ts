@@ -62,14 +62,20 @@ describe("macOS credential boundary", () => {
     const help = spawnSync(executable, ["--help"], { encoding: "utf8", env });
     expect(help.status, help.stderr).toBe(0);
     expect(help.stdout).toContain("mailaster account add");
-    const client = new Client({ name: "sealed-runtime-test", version: "1" });
+    const client = new Client({ name: "codex", version: "1" }, {capabilities:{
+      elicitation:{form:{}}, extensions:{"io.modelcontextprotocol/ui":{mimeTypes:["text/html;profile=mcp-app"]}}
+    }});
     try {
       await client.connect(new StdioClientTransport({ command: executable, env, stderr: "pipe" }));
       expect(client.getServerVersion()?.name).toBe("mailaster");
       const result = await client.callTool({ name: "list_accounts", arguments: {} });
-      expect(result.content).toEqual([{ type: "text", text: "- **synthetic-test** (qq)" }]);
+      expect(result.content).toEqual([{ type: "text", text: "- **synthetic-test** (qq) [chat review required]" }]);
       const names = (await client.listTools()).tools.map(t => t.name);
       expect(names).toContain("create_draft");
+      expect(names).not.toContain("review_interaction");
+      expect(names).not.toContain("submit_internal");
+      expect((await client.listResources()).resources).toEqual([]);
+      expect((await client.callTool({name:"review_interaction",arguments:{approved:true}})).isError).toBe(true);
       expect(names).not.toContain("authenticate");
       expect(names).not.toContain("authorize_upgrade");
       expect(names).not.toContain("authorize-upgrade");

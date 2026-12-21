@@ -16,7 +16,7 @@ const READ_TOOLS = [
 ];
 const WRITE_TOOLS = [
   "send_email", "reply_email", "forward_email", "send_draft", "send_template", "create_draft", "update_draft",
-  "submit_internal", "delete_draft", "mark_read", "star_email", "archive_email", "modify_email", "batch_modify_emails",
+  "delete_draft", "mark_read", "star_email", "archive_email", "modify_email", "batch_modify_emails",
   "trash_emails", "create_label", "delete_label", "bulk_modify", "bulk_trash", "undo_bulk_op",
   "create_filter", "delete_filter", "save_template", "delete_template", "set_signature", "set_vacation",
   "remove_account", "authenticate", "reauth", "download_attachment", "export_email", "export_thread",
@@ -26,7 +26,7 @@ describe("tool annotations", () => {
   it("every registered tool carries all four hints", () => {
     delete process.env.MAILASTER_TOOLS;
     const defs = getAllToolDefinitions();
-    expect(defs.length).toBe(51);
+    expect(defs.length).toBe(50);
     for (const def of defs) {
       const a = def.annotations;
       expect(a, def.name).toBeDefined();

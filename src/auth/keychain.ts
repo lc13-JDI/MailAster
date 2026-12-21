@@ -6,7 +6,7 @@ interface Binding { accountId?: string; preset?: string; email: string }
 type Request = { op: "prompt"; alias: string; preset: string; email?: string } |
   { op: "authorize-upgrade"; alias: string; ref: string; binding: Binding } |
   { op: "read"; ref: string; binding: Binding } | { op: "delete"; ref: string; binding: Binding } |
-  { op: "create"; ref: string; binding: Binding; password: string } | { op: "confirm"; review: string };
+  { op: "create"; ref: string; binding: Binding; password: string };
 
 const keychainErrors = {
   "keychain-upgrade-command-required": "Run the installed MailAster account authorize-upgrade command for this alias.",

@@ -1,4 +1,4 @@
-// Feed a private case on stdin or pass its path after --preflight / --run.
+// Historical evidence reader. Only isolated fixtures can exercise write stages.
 // Synthetic example: {"parentId":"0123abcd","senderPreset":"fudan","marker":"LOCAL-TEST-ONE","journal":"local-case.json"}.
 // The journal pins every writing step; an uncertain edit or submission is never repeated.
 import { createHash, randomUUID } from 'node:crypto';
@@ -179,7 +179,7 @@ export async function verifyEditedReply({ connect, configDir, baselineDir = conf
     }
     const refs = header(source.refs + ' ' + source.id);
     const verified = (msg, body) => msg.from === from && msg.to === to && !msg.cc && !msg.bcc && !msg.files.length &&
-      (!msg.replyTo || strictAddress(msg.replyTo) === from) && msg.subject === subject && msg.body === body &&
+      (!msg.replyTo || strictAddress(msg.replyTo) === from) && msg.subject === subject && msg.body.startsWith(body+"\n\n\n---------- 原邮件") && msg.body.includes("> "+source.body.trimEnd()) &&
       (!msg.parent || msg.parent === source.id) && msg.refs === refs && mimeId.test(msg.id);
     const since = instant(start - 900_000);
     stage = 'identify-draft-folder';
@@ -281,7 +281,7 @@ export async function verifyEditedReply({ connect, configDir, baselineDir = conf
       requireMatch(id);
       note.id = id;
       storeJournal(journalPath, note);
-      requireMatch(queue.includes('submit_internal'));
+      requireMatch(queue.includes('nothing was sent'));
       const frozen = json(join(configDir,'pending',id+'.json'));
       requireMatch(frozen.id === id && frozen.account === sender && frozen.accountId === me.accountId && strictAddress(frozen.accountEmail) === from &&
         frozen.tool === 'send_draft' && frozen.action.kind === 'sendDraft' && frozen.action.draftId === final && /^[a-f0-9]{64}$/.test(frozen.action.fingerprint) &&
@@ -296,7 +296,7 @@ export async function verifyEditedReply({ connect, configDir, baselineDir = conf
       const capture=()=>{ try { captured=readFileSync(wirePath); } catch {} };
       // Completed server filing can prune the wire; keep a read-only in-memory copy while SMTP is in progress.
       const timer=setInterval(capture,20);
-      try { await change('submit_internal',{account:sender,pending_id:id}); }
+      try { await change('fixture_review',{account:sender,pending_id:id}); }
       catch { /* The receipt determines whether SMTP accepted, rejected, or remains unknown. */ }
       finally { clearInterval(timer); capture(); }
     }
@@ -316,7 +316,7 @@ export async function verifyEditedReply({ connect, configDir, baselineDir = conf
     if(captured && digest(captured)===receipt.wireSha256) {
       const wire=parseWire(captured);
       requireMatch(wire.id===receipt.messageId && wire.parent===source.id && header(wire.rawParent)===source.id && header(wire.refs)===refs && wire.subject===subject &&
-        normalizedBody(wire.body)===finalBody && wire.sender.length===1 && strictAddress(wire.sender[0])===from && wire.to.length===1 &&
+        normalizedBody(wire.body).startsWith(finalBody+"\n\n\n---------- 原邮件") && wire.sender.length===1 && strictAddress(wire.sender[0])===from && wire.to.length===1 &&
         strictAddress(wire.to[0])===to && !wire.cc.length && !wire.bcc.length && !wire.files.length);
       if (note.wireVerified!==receipt.wireSha256 || note.step!=='delivered') {
         note.wireVerified=receipt.wireSha256; note.step='delivered'; storeJournal(journalPath,note);
@@ -354,7 +354,7 @@ export async function verifyEditedReply({ connect, configDir, baselineDir = conf
 }
 
 async function main() {
-  requireMatch([3,4].includes(process.argv.length) && ['--run','--preflight'].includes(process.argv[2]));
+  requireMatch([3,4].includes(process.argv.length) && process.argv[2]==='--preflight');
   const input=JSON.parse(readFileSync(process.argv[3]??0,'utf8'));
   const {parentId,senderPreset,marker,journal}=input;
   requireMatch(/^[a-f0-9]{8}$/.test(parentId) && ['fudan','163'].includes(senderPreset) &&

@@ -55,6 +55,17 @@ describe("write tools", () => {
 
   const sent = (p: MailProvider) => vi.mocked(p.sendMessage).mock.calls.length + vi.mocked(p.replyToMessage).mock.calls.length + vi.mocked(p.forwardMessage).mock.calls.length;
 
+  it("stops a private batch with an embedded message before downloading the hidden envelope", async () => {
+    vi.mocked(mockProvider.readMessage).mockResolvedValue({...ORIGINAL, attachments:[
+      {id:"2",mimeType:"message/rfc822",filename:"attachment-2",size:60}
+    ]});
+    const result=await handleToolCall("forward_email",{account:"personal",message_id:ORIGINAL.id,
+      to:["a@example.com","b@example.com"]},ctx);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("private routing headers");
+    expect(listPending()).toHaveLength(0);
+  });
+
   it("send_email queues the final addressed message", async () => {
     const result = await handleToolCall("send_email", { account: "personal", to: ["test@example.net"], subject: "Hi", body: "Hello" }, ctx);
     expect(result.content[0].text).toContain("Queued for approval");
@@ -80,7 +91,7 @@ describe("write tools", () => {
       account: "personal", message_id: ORIGINAL.id, body: "First draft", save_as_draft: true,
     }, ctx);
     expect(result.content[0].text).toContain("Draft ID: draft-1");
-    expect(mockProvider.createDraft).toHaveBeenCalledWith([replyTo], "Re: Hello", "First draft",
+    expect(mockProvider.createDraft).toHaveBeenCalledWith([replyTo], "Re: Hello", expect.stringMatching(/^First draft[\s\S]+> original body/),
       expect.objectContaining({ inReplyTo: ORIGINAL.id }));
     expect(listPending()).toHaveLength(0);
     expect(sent(mockProvider)).toBe(0);
@@ -98,13 +109,13 @@ describe("write tools", () => {
     expect(listPending()[0].to).toEqual([first, second]);
     const draft = await handleToolCall("reply_email", { ...args, save_as_draft: true, reply_all: true }, ctx);
     expect(draft.isError).toBeFalsy();
-    expect(mockProvider.createDraft).toHaveBeenCalledWith([first, second, "peer@example.com"], "Re: Hello", "Thanks",
+    expect(mockProvider.createDraft).toHaveBeenCalledWith([first, second, "peer@example.com"], "Re: Hello", expect.stringMatching(/^Thanks[\s\S]+> original body/),
       expect.objectContaining({ cc: ["team@example.com"] }));
   });
 
   it("includes the forwarded original in the review", async () => {
     await handleToolCall("forward_email", { account: "personal", message_id: "msg-1", to: ["other@example.com"] }, ctx);
-    expect(listPending()[0].body).toContain("original body");
+    expect(listPending()[0].quote).toContain("original body");
   });
 
   it("create_draft creates and returns draft ID", async () => {

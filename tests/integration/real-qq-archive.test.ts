@@ -1,3 +1,5 @@
+import { configureInternalSending } from "../legacy-policy.js";
+import { AccountManager } from "../../src/accounts.js";
 import { expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -21,13 +23,13 @@ async function withArchiveAccounts(run: (fixture: Awaited<ReturnType<typeof star
   writeFileSync(accountsPath, JSON.stringify(settings));
   try {
     await fixture.control({seed:'qq-archive-account'});
-    execFileSync(process.execPath,['dist/server.js','internal-sending','enable','sender','receiver','copy'],{env:fixture.env});
+    configureInternalSending(new AccountManager(configDir),["sender","receiver","copy"]);
     await run(fixture,configDir);
   } finally { await fixture.close(); }
 }
 
 it('resumes each frozen request, keeps a missing QQ marker pending, and checks the independent Fudan return route', async () => withArchiveAccounts(async (fixture,configDir) => {
-  const client = await fixture.client();
+  const client = await fixture.archiveClient();
   const counts = { queued:0, submitted:0, repaired:0 };
   let loseQueueAcknowledgement = true;
   async function call(name:string,args:Record<string,unknown>) {
@@ -41,7 +43,7 @@ it('resumes each frozen request, keeps a missing QQ marker pending, and checks t
         throw Error('simulation: lost queue acknowledgement');
       }
     }
-    if (name === 'submit_internal') counts.submitted++;
+    if (name === 'fixture_review') counts.submitted++;
     return text;
   }
   function verifyArchive(id:string) {
@@ -78,12 +80,12 @@ it('resumes each frozen request, keeps a missing QQ marker pending, and checks t
 it.each([false,true])('checks a rewritten QQ Sent ID with the retained marker and no resubmission (lost reply %s)', async lostReply => {
   await withArchiveAccounts(async (fixture,configDir) => {
     await fixture.control({faults:['auto-file-sent','rewrite-sent-id',...(lostReply ? ['lost-reply'] : [])]});
-    const client = await fixture.client();
+    const client = await fixture.archiveClient();
     const writes:string[] = [];
     let inboxUnavailable = false;
     const check = (run:boolean) => verifyQqArchive({configDir,run,waitMs:0,
       call:async (name:string,args:Record<string,unknown>) => {
-        if (name === 'send_email' || name === 'submit_internal') writes.push(name);
+        if (name === 'send_email' || name === 'fixture_review') writes.push(name);
         if (inboxUnavailable && name === 'read_email' && args.account === 'receiver') throw Error('inbox unavailable');
         const result = await client.callTool({name,arguments:args});
         const text = (result.content as {text:string}[])[0].text;
@@ -101,7 +103,7 @@ it.each([false,true])('checks a rewritten QQ Sent ID with the retained marker an
         inboxUnavailable = true;
         expect(await check(false)).toMatchObject({archive:'done',received:{error:'lookup-unavailable'},filingPassed:false,passed:false});
       }
-      expect(writes).toEqual(['send_email','submit_internal']);
+      expect(writes).toEqual(['send_email','fixture_review']);
       expect((await fixture.control({})).deliveries).toHaveLength(1);
     } finally { await client.close(); }
   });
@@ -110,7 +112,7 @@ it.each([false,true])('checks a rewritten QQ Sent ID with the retained marker an
 it('checks filing independently when the stored body differs only by final line breaks', async () => {
   await withArchiveAccounts(async (fixture,configDir) => {
     await fixture.control({faults:['auto-file-sent','rewrite-sent-id','drop-delivery-marker']});
-    const client = await fixture.client();
+    const client = await fixture.archiveClient();
     let repairs = 0;
     let addInternalChange = false;
     async function call(name:string,args:Record<string,unknown>) {
@@ -147,7 +149,7 @@ it('checks filing independently when the stored body differs only by final line 
 
 it.each(['available','throws','unexpected-values'])('uses the private Sent handle before filing verification when inspection is %s', async inspection => {
   await withArchiveAccounts(async (fixture,configDir) => {
-    const client = await fixture.client();
+    const client = await fixture.archiveClient();
     const {imap:port} = JSON.parse(readFileSync(join(configDir,'fixture-ports.json'),'utf8'));
     const {accounts} = JSON.parse(readFileSync(join(configDir,'accounts.json'),'utf8'));
     const sender = accounts.sender;
@@ -164,7 +166,7 @@ it.each(['available','throws','unexpected-values'])('uses the private Sent handl
           const result = await client.callTool({name,arguments:args});
           const text = (result.content as {text:string}[])[0].text;
           if (result.isError) throw Error(text);
-          if (name === 'submit_internal') {
+          if (name === 'fixture_review') {
             const dir = receipt(String(args.pending_id));
             const state = JSON.parse(readFileSync(join(dir,'status.json'),'utf8'));
             expect(state.archive).toBe('pending');

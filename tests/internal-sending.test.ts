@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AccountManager, type ImapAccountConfig } from "../src/accounts.js";
-import { allowsInternalSending, configureInternalSending } from "../src/internal-sending.js";
+import { allowsInternalSending, configureInternalSending } from "./legacy-policy.js";
 
 let dir: string, manager: AccountManager;
 const aliases = ["a", "b", "c"];

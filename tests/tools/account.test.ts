@@ -36,7 +36,7 @@ describe("account tools", () => {
   it("list_accounts shows approval and the untrusted-read lock like the other flags", async () => {
     ctx.accountManager.addAccount("gated", { provider: "gmail", email: "user@example.com", approval: "external", untrustedReadLock: "refuse", readOnly: false });
     const result = await handleToolCall("list_accounts", {}, ctx);
-    expect(result.content[0].text).toContain("approval: external");
+    expect(result.content[0].text).toContain("chat review required");
     expect(result.content[0].text).toContain("untrusted-read lock: refuse");
     expect(result.content[0].text).not.toContain("read-only");
   });

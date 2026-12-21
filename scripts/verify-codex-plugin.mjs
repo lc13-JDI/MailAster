@@ -66,9 +66,11 @@ async function inventory(installed) {
   });
 }
 
-async function emptyAccountsInNewChat() {
-  return withCodex(codex, cwd, env, async request => {
-    const start = await request('thread/start', { cwd, ephemeral: true, approvalPolicy: 'never' });
+async function emptyAccountsInNewChat(directory = cwd) {
+  return withCodex(codex, directory, env, async request => {
+    const { config } = await request('config/read', { cwd: directory, includeLayers: false });
+    assert(!config.mcp_servers?.mailaster, 'Manual registration still present in plugin-only project.');
+    const start = await request('thread/start', { cwd: directory, ephemeral: true, approvalPolicy: 'never' });
     const id = start.thread.id;
     let server;
     for (let attempt = 0; attempt < 15; attempt++) {
@@ -79,12 +81,23 @@ async function emptyAccountsInNewChat() {
       await new Promise(resolve => setTimeout(resolve, 300));
     }
     assert.equal(server?.serverInfo?.name, 'mailaster', 'Plugin MCP handshake missing.');
-    assert.equal(server.serverInfo.version, '0.1.0-dev.8');
-    assert(server.tools.read_email && server.tools.update_draft, 'Incomplete MailAster inventory.');
+    assert.equal(server.serverInfo.version, '0.1.0-dev.9');
+    assert.equal(Object.keys(server.tools).length, 16);
+    assert(server.tools.read_email && server.tools.update_draft && server.tools.forward_email && server.tools.delivery_status && !server.tools.submit_internal, 'Incomplete MailAster inventory.');
     const result = await request('mcpServer/tool/call', { threadId: id, server: server.name, tool: 'list_accounts', arguments: {} });
     assert(!result.isError && result.content.length === 1 && /^No accounts configured\./i.test(result.content[0].text), 'Expected a fresh empty account list.');
     return id;
   });
+}
+
+function legacyFixture() {
+  // This registration uses the same package in read-only mode so the
+  // legacy endpoint can be distinguished from the full user plugin.
+  const original = '[mcp_servers.mailaster]\ncommand = ' + JSON.stringify(bin) + '\n[mcp_servers.mailaster.env]\n' +
+    ['MAILASTER_CONFIG_DIR','MAILASTER_LOG_DIR','MAILASTER_DOWNLOAD_DIR'].map(k => k + ' = ' + JSON.stringify(env[k])).join('\n') +
+    '\nMAILASTER_PROFILE = "read"\n';
+  const override = '\n[plugins."mailaster@mailaster-local"]\nenabled = false\n';
+  return { original, override };
 }
 
 async function checkExistingProject() {
@@ -96,12 +109,7 @@ async function checkExistingProject() {
   if (!existsSync(join(project, '.git'))) run('/usr/bin/git', ['-C', project, 'init', '-q']);
   const trust = '[projects.' + JSON.stringify(project) + ']';
   if (!readFileSync(homeConfig, 'utf8').includes(trust)) appendFileSync(homeConfig, '\n' + trust + '\ntrust_level = "trusted"\n');
-  // The legacy registration uses the same native package but exposes only
-  // read-only tools, which lets status alone distinguish it from the full plugin.
-  const original = '[mcp_servers.mailaster]\ncommand = ' + JSON.stringify(bin) + '\n[mcp_servers.mailaster.env]\n' +
-    ['MAILASTER_CONFIG_DIR','MAILASTER_LOG_DIR','MAILASTER_DOWNLOAD_DIR'].map(k => k + ' = ' + JSON.stringify(env[k])).join('\n') +
-    '\nMAILASTER_PROFILE = "read"\n';
-  const override = '\n[plugins."mailaster@mailaster-local"]\nenabled = false\n';
+  const { original, override } = legacyFixture();
   if (!existsSync(configFile)) writeFileSync(configFile, original, { mode: 0o600, flag: 'wx' });
   assert([original, original + override].includes(readFileSync(configFile, 'utf8')));
 
@@ -119,7 +127,7 @@ async function checkExistingProject() {
       throw new Error('Previous project MCP handshake missing.');
     });
   }
-  const onlyManual = rows => rows.length === 1 && rows[0].name === 'mailaster' && rows[0].serverInfo?.version === '0.1.0-dev.8' &&
+  const onlyManual = rows => rows.length === 1 && rows[0].name === 'mailaster' && rows[0].serverInfo?.version === '0.1.0-dev.9' &&
     rows[0].tools.read_email && !rows[0].tools.update_draft;
   const alreadyOverridden = readFileSync(configFile, 'utf8') === original + override;
   if (!alreadyOverridden) {
@@ -208,6 +216,21 @@ try {
     stage = 'existing-project-status';
     save({ legacy: await checkExistingProject() });
   }
+  if (!state.migrated) {
+    stage = 'existing-project-plugin-only';
+    const project = join(temp, 'existing project');
+    const config = join(project, '.codex/config.toml');
+    const { original, override } = legacyFixture();
+    // Model the owner's explicit switch inside this disposable fixture only.
+    if (existsSync(config)) {
+      assert.equal(realpathSync(config), config);
+      assert.equal(readFileSync(config, 'utf8'), original + (state.legacy.projectPluginDisabled ? override : ''));
+      rmSync(config);
+    }
+    const id = await emptyAccountsInNewChat(project);
+    assert(!state.chats.includes(id));
+    save({ migrated: true });
+  }
   stage = 'uninstall';
   if (existsSync(uninstaller)) {
     save({ uninstallAttempted: true });
@@ -220,7 +243,8 @@ try {
   assert.equal(readFileSync(join(accountDir, 'synthetic-preservation-marker'), 'utf8'), state.marker);
   console.log(JSON.stringify({ desktopAppServer: /\.app\/Contents\/Resources\//.test(codex), installerExecutions: 1,
     installerExitedSuccessfully: !!state.installerExitedSuccessfully, discoverableWhileUninstalled: true, repeatEnable: true,
-    originalDownloadMoved: true, emptyAccountCallsInIndependentChats: 2, existingProject: state.legacy, actualUninstaller: true, accountsPreserved: true }));
+    originalDownloadMoved: true, emptyAccountCallsInIndependentChats: 2, existingProject: state.legacy,
+    migratedProjectPluginOnly: state.migrated, actualUninstaller: true, accountsPreserved: true }));
   complete = true;
 } catch (error) {
   console.error('FAIL ' + stage + ': ' + error.message.split('\n')[0]);

@@ -66,6 +66,20 @@ export async function startMailboxFixture() {
         service.stdin.write(JSON.stringify(request) + '\n');
         return nextReply();
       },
+      // Historical archive/recovery checks drive the loopback adapter directly.
+      // It is never registered as an MCP tool.
+      async archiveClient() {
+        const client=await this.client();
+        const call=client.callTool.bind(client);
+        client.callTool=async (request,...rest)=>{
+          if(request.name!=="fixture_review") return call(request,...rest);
+          const id=request.arguments.pending_id;
+          if(!/^[0-9a-f]{8}$/.test(id)) throw Error("Invalid fixture review");
+          const result=await run(process.execPath,[clientFixture,"approve",id],{env}).catch(e=>e);
+          return {content:[{type:"text",text:result.stdout}],isError:Boolean(result.code)};
+        };
+        return client;
+      },
       async client() {
         const client = new Client({ name: 'isolated-protocol-tests', version: '1' });
         await client.connect(new StdioClientTransport({

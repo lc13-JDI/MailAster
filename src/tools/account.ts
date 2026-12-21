@@ -18,7 +18,7 @@ registerTool(
       if (config.draftsOnly) flags.push("drafts-only");
       if (config.allowedRecipients?.length) flags.push(`allowlist: ${config.allowedRecipients.join(", ")}`);
       if (config.dailySendLimit !== undefined) flags.push(`daily send limit: ${config.dailySendLimit}`);
-      if (config.approval) flags.push(`approval: ${config.approval}`);
+      if (!config.readOnly && !config.draftsOnly) flags.push("chat review required");
       if (config.untrustedReadLock) flags.push(`untrusted-read lock: ${config.untrustedReadLock}`);
       if (config.trustedSenders?.length) flags.push(`trusted senders: ${config.trustedSenders.join(", ")}`);
       if (config.authservId) flags.push(`authserv-id: ${config.authservId}`);

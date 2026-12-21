@@ -61,7 +61,7 @@ describe("MAILASTER_PROFILE", () => {
   it("the draft exclusion list is the one the README documents", () => {
     expect([...DRAFT_PROFILE_EXCLUDED].sort()).toEqual([
       "bulk_unsubscribe", "create_filter", "forward_email", "reply_email", "send_draft", "send_email",
-      "send_template", "set_signature", "set_vacation", "submit_internal", "unsubscribe",
+      "send_template", "set_signature", "set_vacation", "unsubscribe",
       "authenticate", "reauth", "remove_account",
     ].sort());
   });

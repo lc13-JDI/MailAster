@@ -1,29 +1,8 @@
 import { reviewDraft } from "../draft-review.js";
-import { runCli } from "../cli.js";
 import { registerTool, lookupAccount, sanitizeErrorMessage } from "./registry.js";
 import { redactTokens } from "../security/sanitize.js";
-import { isTainted, noteSenders } from "../security/taint.js";
+import { noteSenders } from "../security/taint.js";
 import { gateOutgoing, isRefusal, queueOutgoing } from "./write.js";
-
-registerTool({
-  name: "submit_internal",
-  description: "Submit an existing prepared request between the three exact local mailbox bindings authorized by their owner. Reuse the same pending ID for status. External recipients require independent approval.",
-  inputSchema: { type: "object", properties: {
-    account: { type: "string", description: "Prepared request's sending account alias" },
-    pending_id: { type: "string", pattern: "^[a-f0-9]{8}$", description: "Existing pending request ID" },
-  }, required: ["account", "pending_id"] },
-}, async (args, ctx) => {
-  const account = args.account as string;
-  if (lookupAccount(ctx, account)?.untrustedReadLock && isTainted(account)) {
-    return { isError: true, content: [{ type: "text", text: "This session's untrusted-read lock requires independent review." }] };
-  }
-  const lines: string[] = [];
-  const code = await runCli(["submit-internal", account, args.pending_id as string], {
-    getProvider: async alias => ctx.getProvider(alias),
-    print: line => lines.push(line),
-  });
-  return { isError: code !== 0, content: [{ type: "text", text: lines.join("\n") }] };
-});
 
 registerTool(
   {
@@ -116,7 +95,7 @@ registerTool(
 registerTool(
   {
     name: "send_draft",
-    description: "Prepare this exact saved draft version. The result indicates whether to submit the request internally or ask the owner for independent review.",
+    description: "Review the saved draft in chat. Only the displayed content and attachments are used for delivery.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -150,6 +129,7 @@ registerTool(
     const reviewed = await reviewDraft(provider, draftId);
     return queueOutgoing(gate, {
       account, tool: "send_draft", action: { kind: "sendDraft", draftId, fingerprint },
+      warning:"按所示正文和附件重新生成邮件，其他备选正文、自定义邮件头及原签名验证信息不随信寄出。",
       ...reviewed,
     });
   }

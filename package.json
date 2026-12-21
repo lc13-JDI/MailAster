@@ -1,6 +1,6 @@
 {
   "name": "mailaster",
-  "version": "0.1.0-dev.8",
+  "version": "0.1.0-dev.9",
   "mcpName": "io.github.lc13-jdi/mailaster",
   "description": "MailAster local email connector for AI agents",
   "type": "module",

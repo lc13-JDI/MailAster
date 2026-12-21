@@ -66,6 +66,20 @@ describe("ImapProvider", () => {
     expect(provider.capabilities.inboxSummary).toBe(true);
   });
 
+  it("separates an unnamed attached message from the primary body and reports only list and resend indicators",async()=>{
+    mockImap.fetchAll.mockResolvedValue([{uid:23,seq:1,flags:new Set(),envelope:{},
+      headers:Buffer.from("List-Id: <course.example.com>\r\nResent-From: relay@example.com\r\n"),
+      bodyStructure:{type:"multipart/mixed",childNodes:[
+        {part:"1",type:"message/rfc822",childNodes:[{part:"1.1",type:"text/plain"}]},
+        {part:"2",type:"image/png",id:"<course@example.com>",size:4},
+      ]}}]);
+    const message=await provider.readMessage("INBOX:23");
+    expect(message.body).toBe("");
+    expect(message.attachments).toMatchObject([{id:"1",mimeType:"message/rfc822"},{id:"2",cid:"course@example.com"}]);
+    expect(message.structure).toEqual({plain:false,html:false,embedded:1,inlineImages:1,listId:true,resent:true});
+    expect(mockImap.download).not.toHaveBeenCalled();
+  });
+
   it("keeps a material's original author addresses, Date, server receipt time and RFC thread identifiers separate", async () => {
     mockImap.fetchAll.mockResolvedValue([{ uid: 23, internalDate: new Date("2026-11-02T01:00:00Z"),
       envelope: { from: [{ name: "Lin", address: "lin+materials@example.com" }, { address: "coauthor@example.com" }],
@@ -811,6 +825,9 @@ describe("ImapProvider", () => {
     expect(out.body).toBe("Plain body!");
     expect(out.hasAttachments).toBe(false);
     expect(mockImap.download).toHaveBeenCalledWith(42, "1", expect.objectContaining({ uid: true }));
+    const forwarded = await provider.readMessage("INBOX:42",{preferHtml:true});
+    expect(forwarded.bodyIsHtml).toBe(true);
+    expect(forwarded.body).toBe("<p>html</p>");
   });
 
   // Regression for #14: attachment MIME type should come from node.type as a full

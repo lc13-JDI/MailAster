@@ -10,8 +10,8 @@ import {
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const archiveName = "mailaster-0.1.0-dev.8.tgz";
-const packageDigest = "2cfbf88aaaf21c1777d249f0397324378b3d2fc486e9f8caa97ea6c585a45847";
+const archiveName = "mailaster-0.1.0-dev.9.tgz";
+const packageDigest = "8302d9537bb1a314cbee3307837241681eb8f5c83dc3a75a6907baef50498d38";
 const nodeDigest = "2e3f1286a7eb3736346ed1803e458a0ff909e2b2d5bc746144dcb76970e9b99d";
 const receiptName = ".public-install.json";
 const signatureFile = "codex-marketplace/plugins/mailaster/.mcp.json";
@@ -115,7 +115,18 @@ async function prepare(source,node,license,stage) {
   // helper also checks this entry before registering the local marketplace.
   const mcpFile=join(stage,signatureFile);
   const {launcherConfig}=await import(pathToFileURL(join(stage,"helpers/manage-codex-plugin.mjs")));
-  writeFileSync(mcpFile,launcherConfig(join(root,"bin/mailaster")));
+  let previous;
+  if (existsSync(root)) {
+    const saved=state().files[signatureFile];
+    const path=safeTarget(signatureFile);
+    if (saved && existsSync(path)) {
+      assert(lstatSync(path).isFile(),"插件配置必须是普通文件。");
+      const bytes=readFileSync(path);
+      assert(saved.includes(hash(bytes)),"原插件配置有变动，请先核对安装目录。");
+      previous=JSON.parse(bytes).mcpServers.mailaster.env;
+    }
+  }
+  writeFileSync(mcpFile,launcherConfig(join(root,"bin/mailaster"),process.env,previous));
   run(join(stage,"bin/mailaster"),["--help"],{stdio:"ignore",env:{PATH:"/usr/bin:/bin",HOME:process.env.HOME,
     MAILASTER_CONFIG_DIR:stage,MAILASTER_LOG_DIR:stage,MAILASTER_DOWNLOAD_DIR:stage},failure:"MailAster 无法启动，请核对 macOS、芯片与运行时。"});
 }

@@ -146,7 +146,12 @@ export function buildRawMimeMessage(opts: BuildMimeOptions): Buffer {
     parts.push(`--${boundary}`);
     parts.push(`Content-Type: ${att.mimeType}; ${filenameParameter("name", safeName)}`);
     parts.push("Content-Transfer-Encoding: base64");
-    parts.push(`Content-Disposition: attachment; ${filenameParameter("filename", safeName)}`);
+    if (!/^[\w.+-]+\/[\w.+-]+$/.test(att.mimeType)) throw Error("Invalid attachment MIME type.");
+    if (att.cid) {
+      if (!/^[\w.@+-]{1,200}$/.test(att.cid)) throw Error("Invalid Content-ID.");
+      parts.push(`Content-ID: <${att.cid}>`);
+    }
+    parts.push(`Content-Disposition: ${att.cid ? "inline" : "attachment"}; ${filenameParameter("filename", safeName)}`);
     parts.push("");
     parts.push(base64Wrap(att.data));
   }

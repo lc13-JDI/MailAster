@@ -1,3 +1,5 @@
+import { checkPrivateCopy } from "./batch.js";
+import { composeBody, sourceFiles } from "./conversation.js";
 import { readFileSync } from "node:fs";
 import { decodeImapId } from "./providers/imap-id.js";
 import type { ArchiveIdentity } from "./providers/sent-diagnostics.js";
@@ -15,12 +17,11 @@ import { buildRawMimeMessage } from "./providers/mime.js";
 import { prepareDelivery, sha256, type PreparedDelivery } from "./providers/delivery.js";
 import { allRecipients, isExpired, listPending, readPendingWithDigest, type PendingSend } from "./pending.js";
 import { acquireAccountSubmission, archivedWire, cancelSubmission, claimSubmission, pruneSubmissionPayload, readSubmission, releaseRejectedDraft, saveSubmission, withRepairLock, type Submission } from "./submissions.js";
-import { confirmLocalPresence } from "./local-presence.js";
-import { allowsInternalSending } from "./internal-sending.js";
 import type { MailProvider } from "./providers/interface.js";
 
 export interface CliDeps {
-  confirmPresence?: (review: string) => Promise<boolean>;
+  privateRecipients?:string[];
+  checkedFiles?: Set<string>;
   getProvider?: (alias: string, config: AccountConfig, configDir: string) => Promise<MailProvider>;
   print?: (line: string) => void;
   now?: () => number;
@@ -39,9 +40,6 @@ const USAGE = [
   "mailaster draft-check <alias> <older-id> <newer-id>  compare two stored drafts read-only",
   "mailaster pending         list requests waiting for approval",
   "mailaster show <id>       show the queued version",
-  "mailaster approve <id>    review one message and authenticate in macOS",
-  "mailaster submit-internal <alias> <id>  submit a request covered by the local three-account policy",
-  "mailaster internal-sending enable <alias> <alias> <alias> | disable  manage the local three-account policy",
   "mailaster reject <id>     discard a queued request",
   "mailaster status <id>     show SMTP, filing and cleanup results",
   "mailaster repair <id> [archive|verify-archive|cleanup]  finish IMAP work or verify an existing Sent copy",
@@ -51,7 +49,7 @@ const CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 
 export function hiddenCharacterCount(spec: PendingSend): number {
   const headers = [spec.account, spec.accountEmail ?? "", spec.from ?? "", ...allRecipients(spec), spec.subject, ...spec.attachments.flatMap((a) => [a.name, a.path])];
-  const fields = [...headers, spec.body.replace(/\r\n/g, "\n")];
+  const fields = [...headers, (spec.body+(spec.quote??"")).replace(/\r\n/g, "\n")];
   return headers.reduce((n, f) => n + (f.match(/[\n\t]/g)?.length ?? 0), 0) +
     fields.reduce((n, f) => n + stripInvisibleChars(f).removed + (f.match(CONTROL_CHARS)?.length ?? 0), 0);
 }
@@ -76,7 +74,7 @@ export function formatPending(spec: PendingSend, now = Date.now(), full = true):
     if (full && a.path) lines.push(`  ${display(a.path)}`);
     if (full && a.sha256) lines.push(`  SHA-256 ${a.sha256}`);
   }
-  if (full) lines.push(spec.html ? "Body (HTML source)" : "Body", "", display(spec.body));
+  if (full) lines.push(spec.html ? "Body (HTML source)" : "Body", "", display(spec.body), ...(spec.quote?["",display(spec.quote)]:[]));
   return lines.join("\n");
 }
 
@@ -96,8 +94,9 @@ function validateBinding(config: AccountConfig, spec: { accountEmail?: string; a
 }
 
 function localAttachments(spec: PendingSend) {
-  const loaded = loadAttachments(spec.attachments.map((a) => a.path));
-  for (const [i, a] of spec.attachments.entries()) {
+  const local = spec.attachments.filter(a=>!a.part);
+  const loaded = loadAttachments(local.map((a) => a.path));
+  for (const [i, a] of local.entries()) {
     const now = loaded![i];
     if (a.size !== now.data.length || a.name !== now.filename || !a.sha256 || a.sha256 !== sha256(now.data)) {
       throw new Error(`Attachment changed since it was queued or has no fingerprint: ${a.name}. Queue the current file again.`);
@@ -151,31 +150,15 @@ async function finishDelivery(state: Submission, provider: MailProvider, part?: 
   return state;
 }
 
-function requireInternalSending(manager: AccountManager, spec: PendingSend, wire?: PreparedDelivery): void {
-  const actionTools = { send: "send_email", reply: "reply_email", sendDraft: "send_draft", forward: undefined };
-  if (actionTools[spec.action.kind] !== spec.tool || !allowsInternalSending(manager, spec) || (wire && !allowsInternalSending(manager, {
-    ...spec, from: wire.envelope.from, to: wire.envelope.to, cc: [], bcc: [],
-  }))) throw new Error("This request is outside the local internal-sending policy.");
-}
-
-function internalReceipt(state: Submission, alias: string, print: (line: string) => void): number {
-  if (state.account !== alias) throw new Error("Request does not belong to this account.");
-  const current = new AccountManager().getAccount(alias);
-  if (current.provider !== "imap" || current.accountId !== state.accountId || current.email !== state.accountEmail) {
-    throw new Error("Request does not belong to the current account binding.");
-  }
-  print(JSON.stringify({ id: state.id, status: state.status, acceptedCount: state.accepted.length,
-    rejectedCount: state.rejected.length, archive: state.archive, cleanup: state.cleanup }));
-  return state.status === "accepted" ? 0 : 1;
-}
-
-async function submit(spec: PendingSend, digest: string, deps: CliDeps, print: (line: string) => void, mode: "human" | "internal"): Promise<number> {
+// Called only with a live session's snapshot. No CLI route accepts a review or a delivery ID.
+export async function deliverReviewed(spec: PendingSend, digest: string, deps: CliDeps,
+  review: (snapshot: PendingSend) => Promise<string | undefined>, active: () => boolean): Promise<number> {
+  const print = deps.print ?? (() => {});
   const now = deps.now ?? Date.now;
   if (spec.schemaVersion !== 2) throw new Error("Legacy request. Queue the message again for a version-bound review.");
   if (isExpired(spec, now())) throw new Error("This request has expired.");
   if (hiddenCharacterCount(spec)) throw new Error("The message contains control, bidirectional or zero-width characters. Review and recreate it.");
   const manager = new AccountManager();
-  if (mode === "internal") requireInternalSending(manager, spec);
   const config = manager.getAccount(spec.account);
   validateBinding(config, spec);
   if (config.provider === "imap") imapSender(config.email, config.selfAliases, spec.from);
@@ -188,43 +171,66 @@ async function submit(spec: PendingSend, digest: string, deps: CliDeps, print: (
     const live = await reviewDraft(provider, spec.action.draftId);
     const queued = {
       from: spec.from, to: spec.to, cc: spec.cc, bcc: spec.bcc, subject: spec.subject, body: spec.body,
-      html: !!spec.html, attachments: spec.attachments,
+      html: !!spec.html, attachments: spec.attachments, ...(spec.quote ? {quote:spec.quote} : {}),
     };
-    if (!isDeepStrictEqual(live, queued)) {
+    if (!isDeepStrictEqual(live, {...queued,inReplyTo:spec.inReplyTo,references:spec.references})) {
       throw new Error("Draft fields changed since it was queued. Reopen the draft.");
     }
   }
   const isDraft = spec.action.kind === "sendDraft";
   const from = spec.from ?? config.email;
-  const attachments = isDraft ? undefined : localAttachments(spec);
-  const raw = isDraft ? await checkedDraft(spec, provider) : buildRawMimeMessage({
-    from, to: spec.to, subject: spec.subject, body: spec.body, cc: spec.cc, bcc: spec.bcc, html: spec.html,
+  let attachments = isDraft ? undefined : localAttachments(spec);
+  if (spec.action.kind === "forward" && spec.attachments.some(a=>a.part)) {
+    const source = await provider.readMessage(spec.action.messageId);
+    const remote = await sourceFiles(provider,source,attachments?.reduce((n,f)=>n+f.data.length,0));
+    const expected = spec.attachments.filter(a=>a.part);
+    if (JSON.stringify(remote.specs)!==JSON.stringify(expected)) throw Error("Original attachments changed. Review again.");
+    attachments = [...(attachments??[]), ...remote.files];
+  }
+  if (isDraft) await checkedDraft(spec, provider);
+  const edited = await review(structuredClone(spec));
+  if (edited === undefined) {
+    cancelSubmission(spec, digest);
+    print("Cancelled. No message was sent.");
+    return 1;
+  }
+  if (!active() || typeof edited !== "string" || edited.length > 500000) throw Error("Review expired or disconnected.");
+  spec = { ...spec, body: edited };
+  if (hiddenCharacterCount(spec)) throw Error("Edited body contains hidden characters.");
+  if (spec.action.kind==="sendDraft") {
+    const source = await provider.readMessage(spec.action.draftId);
+    const remote = await sourceFiles(provider,source);
+    if (remote.specs.length !== spec.attachments.length || remote.specs.some((a,i)=>a.sha256!==spec.attachments[i].sha256 || a.name!==spec.attachments[i].name || a.mimeType!==spec.attachments[i].mimeType || a.cid!==spec.attachments[i].cid))
+      throw Error("Draft attachments changed. Review again.");
+    attachments = remote.files;
+  }
+  const composed = composeBody(spec.body,spec.quote,!!spec.html,attachments);
+  const raw = buildRawMimeMessage({
+    from, to: spec.to, subject: spec.subject, ...composed, cc: spec.cc, bcc: spec.bcc,
     inReplyTo: spec.inReplyTo, references: spec.references, attachments,
   });
-  const wire: PreparedDelivery = prepareDelivery(raw, from, recipients, config.provider === "imap" ? config.preset : undefined);
-  if (mode === "internal") {
-    requireInternalSending(manager, spec, wire);
-  } else {
-    const exact = formatPending({ ...spec, from, accountEmail: config.email }, now()) +
-      `\n\nMessage-ID: ${wire.messageId}\nMIME SHA-256: ${sha256(wire.raw)}`;
-    const review = isDraft ? exact + "\n\nFull MIME source\n" + display(wire.raw.toString("utf8")) : exact;
-    if (!await (deps.confirmPresence ?? confirmLocalPresence)(review)) {
-      cancelSubmission(spec, digest);
-      print("Cancelled. No message was sent. Queue a new request to review again.");
-      return 1;
+  if (deps.privateRecipients) {
+    checkPrivateCopy(deps.privateRecipients,[composed.body,spec.subject]);
+    for(const file of attachments??[]){
+      checkPrivateCopy(deps.privateRecipients,[file.filename,file.cid??""]);
+      const key=sha256(file.data);
+      if(deps.checkedFiles?.has(key))continue;
+      checkPrivateCopy(deps.privateRecipients,[file.data]);
+      deps.checkedFiles?.add(key);
     }
   }
+  const wire: PreparedDelivery = prepareDelivery(raw, from, recipients, config.provider === "imap" ? config.preset : undefined);
   const release = acquireAccountSubmission(spec.account);
   try {
-    if (mode === "internal") {
-      const prior = readSubmission(spec.id);
-      if (prior) return internalReceipt(prior, spec.account, print);
-    }
     if (isExpired(spec, now())) throw new Error("This request expired during review.");
     if (digest !== readPendingWithDigest(spec.id)?.digest) throw new Error("The request changed or disappeared while you were approving.");
     if (isDraft) await checkedDraft(spec, provider);
     else localAttachments(spec);
-    if ((mode === "internal" || isDraft) && !provider.submitPrepared) throw new Error("The provider cannot submit the reviewed immutable MIME snapshot.");
+    if (spec.action.kind === "forward" && spec.action.sourceDraftFingerprint) {
+      const live = await provider.draftFingerprint?.(spec.action.messageId);
+      if (live !== spec.action.sourceDraftFingerprint) throw Error("Forwarded draft changed. Reopen it before forwarding.");
+    }
+    if (isDraft && !provider.submitPrepared) throw new Error("The provider cannot submit the reviewed immutable MIME snapshot.");
 
     // A second request may have consumed today's remaining allowance while
     // the user was reviewing. Check under the per-account submission lock.
@@ -232,7 +238,7 @@ async function submit(spec: PendingSend, digest: string, deps: CliDeps, print: (
     if (cap) throw new Error(cap);
     const current = new AccountManager();
     if (JSON.stringify(current.getAccount(spec.account)) !== JSON.stringify(config)) throw new Error("Account settings changed during review.");
-    if (mode === "internal") requireInternalSending(current, spec, wire);
+    if (!active()) throw Error("Review expired or disconnected.");
     const state = claimSubmission(spec, digest, wire, config.email, sentArchiveMode(config));
     if (provider.submitPrepared) {
       try { Object.assign(state, await provider.submitPrepared(wire)); }
@@ -240,14 +246,19 @@ async function submit(spec: PendingSend, digest: string, deps: CliDeps, print: (
     } else {
       // Existing API providers compose exclusively from the immutable reviewed fields.
       try {
-        state.messageId = await provider.sendMessage(spec.to, spec.subject, spec.body, {
+        state.messageId = await provider.sendMessage(spec.to, spec.subject, composed.body, {
           from, cc: spec.cc.length ? spec.cc : undefined, bcc: spec.bcc.length ? spec.bcc : undefined,
-          html: spec.html, attachments,
+          html: composed.html, attachments,
         });
         state.status = "accepted";
         state.accepted = recipients;
       } catch { state.status = "unknown"; }
       state.archive = "not-applicable";
+    }
+    if (state.status === "partial") {
+      const refused = new Set(state.rejected.map(extractAddress));
+      state.rejectedPositions = recipients.flatMap((address, index) =>
+        refused.has(extractAddress(address)) ? [index + 1] : []);
     }
     if (state.status === "accepted" || state.status === "partial") {
       if (provider.archiveDelivery) state.archive = "pending";
@@ -256,8 +267,7 @@ async function submit(spec: PendingSend, digest: string, deps: CliDeps, print: (
     try {
       saveSubmission(state);
     } catch {
-      if (mode === "internal") internalReceipt(readSubmission(spec.id)!, spec.account, print);
-      else print(formatStatus(state));
+      print(formatStatus(state));
       print("The local receipt could not be updated. Check the recipient mailbox before creating another request.");
       return 1;
     }
@@ -269,7 +279,6 @@ async function submit(spec: PendingSend, digest: string, deps: CliDeps, print: (
     }
     pruneSubmissionPayload(readSubmission(spec.id)!);
     const receipt = readSubmission(spec.id)!;
-    if (mode === "internal") return internalReceipt(receipt, spec.account, print);
     print(formatStatus(receipt));
     return state.status === "accepted" ? 0 : 1;
   } finally {
@@ -332,15 +341,6 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
       }
       return await archiveCheck(id, Boolean(part), deps, print);
     }
-    if (command === "submit-internal") {
-      if (argv.length !== 3 || !id || !/^[0-9a-f]{8}$/.test(part)) { print("Usage: mailaster submit-internal <alias> <id>"); return 2; }
-      const previous = readSubmission(part);
-      if (previous) return internalReceipt(previous, id, print);
-      const found = readPendingWithDigest(part);
-      if (!found) throw new Error("No pending request with this id.");
-      if (found.spec.id !== part || found.spec.account !== id) throw new Error("Request does not belong to this account.");
-      return await submit(found.spec, found.digest, deps, print, "internal");
-    }
     if (command === "draft-check") {
       if (argv.length !== 4) { print("Usage: mailaster draft-check <alias> <older-id> <newer-id>"); return 2; }
       let provider: MailProvider | undefined;
@@ -364,7 +364,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
       return 0;
     }
     if (["help", "--help", "-h"].includes(command)) { print(USAGE); return 0; }
-    if (!["status", "repair", "reject", "show", "approve"].includes(command)) { print(`Unknown command.\n${USAGE}`); return 2; }
+    if (!["status", "repair", "reject", "show"].includes(command)) { print(`Unknown command.\n${USAGE}`); return 2; }
     if (!id) { print(`${command} needs a pending id.\n${USAGE}`); return 2; }
     if (argv.length > 2 && (command !== "repair" || argv.length !== 3 || !["archive", "verify-archive", "cleanup"].includes(part))) { print(USAGE); return 2; }
     if (command === "status" || command === "repair") {
@@ -394,7 +394,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
       print(`Rejected ${id}. Nothing was sent.`);
       return 0;
     }
-    return await submit(found.spec, found.digest, deps, print, "human");
+    return 2;
   } catch (err) {
     print(`MailAster: ${display((err as Error).message)}`);
     return 1;

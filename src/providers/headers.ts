@@ -179,5 +179,5 @@ export function replyRecipients(message: EmailMessage, replyAll: boolean, self: 
   if ([...to, ...cc].some(address => !strictAddress(address))) {
     throw new Error("Ambiguous or unsupported reply address. Review the source and compose a new message.");
   }
-  return uniqueRecipients(to, cc, replyAll ? self : []);
+  return uniqueRecipients(to, cc, self);
 }

@@ -73,20 +73,21 @@ function canonical(file) {
   return existsSync(file) ? realpathSync(file) : resolve(file);
 }
 
-export function launcherConfig(bin, env = process.env) {
+export function launcherConfig(bin, env = process.env, previous = {}) {
   const home = env.HOME || homedir();
   if (!isAbsolute(home)) throw new Error('用户目录必须是绝对路径。');
-  const config = env.MAILASTER_CONFIG_DIR || join(home, '.mailaster');
-  const paths = { MAILASTER_CONFIG_DIR: config, MAILASTER_LOG_DIR: env.MAILASTER_LOG_DIR || config,
-    MAILASTER_DOWNLOAD_DIR: env.MAILASTER_DOWNLOAD_DIR || join(home, 'Downloads/mailaster') };
-  if (!isAbsolute(bin) || !Object.values(paths).every(isAbsolute)) throw new Error('程序和数据目录须为绝对路径。');
-  return JSON.stringify({ mcpServers: { mailaster: { command: bin, args: [], env: paths } } }, null, 2) + '\n';
+  const config = env.MAILASTER_CONFIG_DIR || previous.MAILASTER_CONFIG_DIR || join(home, '.mailaster');
+  const paths = { MAILASTER_CONFIG_DIR: config, MAILASTER_LOG_DIR: env.MAILASTER_LOG_DIR ||
+      (config === previous.MAILASTER_CONFIG_DIR && previous.MAILASTER_LOG_DIR) || config,
+    MAILASTER_DOWNLOAD_DIR: env.MAILASTER_DOWNLOAD_DIR || previous.MAILASTER_DOWNLOAD_DIR || join(home, 'Downloads/mailaster') };
+  if (!isAbsolute(bin) || !Object.values(paths).every(p=>isAbsolute(p) && !/[\r\n\0]/.test(p))) throw new Error('程序和数据目录须为绝对路径。');
+  return JSON.stringify({ mcpServers: { mailaster: { command: bin, args: [], tool_timeout_sec: 900, env: paths } } }, null, 2) + '\n';
 }
 
 function configureLauncher(market, bin, env) {
   accessSync(bin, constants.X_OK);
   const file = join(market, 'plugins/mailaster/.mcp.json');
-  const content = launcherConfig(bin, env);
+  const content = launcherConfig(bin, env, JSON.parse(readFileSync(file,'utf8')).mcpServers.mailaster.env);
   if (readFileSync(file, 'utf8') === content) return;
   const temp = file + '.' + randomUUID();
   try {
@@ -129,9 +130,8 @@ export async function managePlugin(mode, { market, bin, codex, cwd = process.cwd
     const { config } = await request('config/read', { cwd, includeLayers: false });
     if (config.mcp_servers?.mailaster && !catalog.plugin.installed)
       return '已添加插件来源。本项目已有 MailAster MCP 配置，继续使用原入口。';
-    if (!catalog.plugin.installed || !catalog.plugin.enabled) {
-      await request('plugin/install', { marketplacePath: catalog.market.path, pluginName });
-    }
+    // Refresh the cached manifest and registration even if the previous version is enabled.
+    await request('plugin/install', { marketplacePath: catalog.market.path, pluginName });
     return 'MailAster 插件已安装。请重新打开 Codex，在新聊天中列出已绑定的邮箱。';
   });
 }

@@ -3,11 +3,7 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { createHash, randomBytes } from "node:crypto";
 
-// Sends held for out-of-band approval. Each one is a file under
-// <config dir>/pending/ holding everything needed to send it later, so the
-// CLI can show the user exactly what will go out and send that and nothing
-// else. The MCP side can only add to this directory; approving, listing and
-// rejecting are CLI-only on purpose, so no tool call can complete a send.
+// Local frozen snapshots. A file alone never grants permission to send.
 export const PENDING_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type PendingReason = "approval" | "untrusted-read";
@@ -15,7 +11,7 @@ export type PendingReason = "approval" | "untrusted-read";
 export type PendingAction =
   | { kind: "send" }
   | { kind: "reply"; messageId: string; replyAll?: boolean }
-  | { kind: "forward"; messageId: string }
+  | { kind: "forward"; messageId: string; sourceDraftFingerprint?: string }
   | { kind: "sendDraft"; draftId: string; fingerprint: string };
 
 export interface PendingAttachment {
@@ -23,6 +19,9 @@ export interface PendingAttachment {
   name: string;
   size: number;
   sha256?: string;
+  part?: string;
+  mimeType?: string;
+  cid?: string;
 }
 
 export interface PendingSend {
@@ -31,6 +30,7 @@ export interface PendingSend {
   account: string;
   accountEmail?: string;
   accountId?: string;
+  configDigest?:string;
   schemaVersion?: number;
   inReplyTo?: string;
   references?: string;
@@ -45,6 +45,11 @@ export interface PendingSend {
   bcc: string[];
   subject: string;
   body: string;
+  quote?: string;
+  warning?: string;
+  batch?: { id:string; index:number; size:number };
+  duplicates?: number;
+  recipientFile?: {path:string;digest:string};
   html?: boolean;
   attachments: PendingAttachment[];
 }
