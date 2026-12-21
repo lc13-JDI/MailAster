@@ -35,14 +35,14 @@
 
 桌面插件页的实际显示、第二台 Mac 首次打开时的系统提示与钥匙串授权，以及在该机手动绑定邮箱后阅读第一封测试信，均未实测。Windows、Intel Mac 和其他客户端也未做实机兼容性验收。
 
-## 聊天审阅与群发（开发中）
+## 聊天审阅与群发（0.1.0-dev.9）
 
 - [x] 基线 b045d35，功能分支 codex/chat-review-batch。macOS arm64、Node 22.23.1、npm 10.9.8。项目注册和用户插件各有一份 dev.8，共用三个既有 IMAP 绑定。当前会话 14 个工具，尚有旧互发入口，缺转发。已用指定轮次核对范围。锁文件安装 npm ci --ignore-scripts 通过。
 - [x] A　桌面 26.1215.41732，自带 CLI 0.179.0-alpha.5.1。scripts/chat-probe.mjs 使用合成数据对比 MCP Apps、form、openai/form。vitest run tests/integration/chat-probe.test.ts 通过，MCP Apps 分轮实测收到本人取消和准确编辑。正式卡片与长文展开复核见 E。参考 [Codex app-server](https://learn.chatgpt.com/docs/app-server)、[MCP 表单](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation)、[交互组件](https://developers.openai.com/plugins/build/chatgpt-ui)。
 - [x] B　源码和开发包统一审阅，停用历史审批和免审入口。日常安装切换见 F。
-- [ ] C　验证原信结构，补充回复引用和转发。
+- [x] C　指定样本已只读复核，复旦真实回复线程头和引用读回一致，合成转发经三位收件人核对。
 - [x] D　逐人投递、节流、取消与回执通过隔离验证。真人投递见 E。
-- [ ] E　隔离协议、签名候选版和真人实收。
+- [x] E　隔离协议、签名候选版、真人取消和编辑、三人实收已验证。单人回复已核对发件端，收件端另列。
 - [ ] F　推送及 PR、同包升级和跨项目复验。
 
 ### 当前开发核验
@@ -112,7 +112,11 @@
 
 - F　用 git checkout-index 导出完整暂存快照，在干净目录执行 npm ci --ignore-scripts --offline、pack-local.mjs --prepare-worker 和 cmp。重建 worker 与签名归档完全相同。npm run build、npm test -- --reporter=dot 再次通过 65 个文件 801 项。git ls-remote --heads origin 确认目标分支尚不存在，main 仍为 b045d35。准备以仓库既有公开身份保存功能提交，真人回复和实收核验单列。
 
-### 下一次真人协同
+- E/F　本地功能提交 ce82f08。复核待推送提交的作者、提交者、差异、程序包及许可，使用仓库已有的 GitHub 隐私邮箱，未发现指定私人数据。复旦收件箱按本次测试主题和发送后时间范围只读核对，未查到三位测试者引用这些投递标识的回复。收件人实收仍待反馈，未收到单人回复审阅记录。尚未推送、提交 PR 或替换日常插件。
 
-1. 核对本人编辑和收件方反馈。单独审阅测试回复，核对会话关系、引用、SMTP、实收及归档。不要重复群发。
-2. 复验后向 origin 提交 PR，再用同一包升级日常插件并跨项目复核。当前日常版仍为 dev.8。
+- C/D/E　本人确认三人群发的开头由本人在卡片中编辑，并反馈三位收件人全部收到、正文与附件正确。实收证据来自本人反馈。没有访问收件人邮箱。
+- C/E　本人另行审阅并发送单人回复。SMTP 接受一位指定收件人，零拒绝，归档 done，草稿清理不适用。按 Message-ID 读回唯一副本，To 唯一，无抄密送、无附件，正文一致，回复主题保留原主题，In-Reply-To 与原 Message-ID 相同，References 含该标识。逐行移除引用前缀并统一换行后，与原文只相差一个末尾换行。单人回复的收件端显示和实收尚未独立核实。
+
+### 后续安装核验
+
+向 origin 推送已核验的功能分支、创建面向 main 的草稿 PR。之后使用同一签名包升级日常插件，复核绑定、管理菜单、跨项目工具清单及真人取消。无需再次实投。
