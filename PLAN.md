@@ -117,6 +117,9 @@
 - C/D/E　本人确认三人群发的开头由本人在卡片中编辑，并反馈三位收件人全部收到、正文与附件正确。实收证据来自本人反馈。没有访问收件人邮箱。
 - C/E　本人另行审阅并发送单人回复。SMTP 接受一位指定收件人，零拒绝，归档 done，草稿清理不适用。按 Message-ID 读回唯一副本，To 唯一，无抄密送、无附件，正文一致，回复主题保留原主题，In-Reply-To 与原 Message-ID 相同，References 含该标识。逐行移除引用前缀并统一换行后，与原文只相差一个末尾换行。单人回复的收件端显示和实收尚未独立核实。
 
-### 后续安装核验
+### 日常插件安装核验
 
-向 origin 推送已核验的功能分支、创建面向 main 的草稿 PR。之后使用同一签名包升级日常插件，复核绑定、管理菜单、跨项目工具清单及真人取消。无需再次实投。
+- F　检查 ce82f08 和 9024f73 两个提交的差异和历史后，仅推送至 origin 的 codex/chat-review-batch。创建面向 main 的[草稿 PR #1](https://github.com/lc13-JDI/MailAster/pull/1)，返回的 head 与本地一致，未合并。独立查询 [Actions 检查](https://github.com/lc13-JDI/MailAster/actions/runs/50784295346/job/156718321848)显示运行环境不可用，未分配执行器，零步骤执行。801 项为本机结果，远端 Linux 测试未执行。
+- F　PR 创建后执行 install.command，从 dev.8 升级到 0.1.0-dev.9。逐字节核对已安装程序包的全部文件与验收签名包一致，安装清单 22 份文件摘要匹配，启动器未变。原账号配置和已有 12 份回执的摘要未变。旧项目手工覆盖已撤下，原始配置备份仅留本机。
+- F　项目内和项目外分别创建临时 Codex 会话，通过 mcpServerStatus/list 核对各自只有一个 dev.9 服务，16 个公开工具，包括转发、查询回执和停发，没有旧互发工具。两个会话实际调用 list_accounts，三家均标记需要聊天审阅。管理邮箱菜单选择列出账号再退出，显示三个绑定、查询投递结果，无旧审批和互发入口。QQ、复旦、163 分别执行 authorize-upgrade --check-only 与 account check，无需重新授权，IMAP、SMTP 认证和文件夹识别均成功。日常版真人取消待核对。
+- F　复核 Codex 缓存仅有一个 MailAster 版本，注册内容与日常安装目录完全相同。日常 CLI 帮助列出 status、archive-check、repair，无 approve、submit-internal 或 internal-sending，安装目录无独立审批程序。
