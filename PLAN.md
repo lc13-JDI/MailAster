@@ -37,13 +37,13 @@
 
 ## 聊天审阅与群发（0.1.0-dev.9）
 
-- [x] 基线 b045d35，功能分支 codex/chat-review-batch。macOS arm64、Node 22.23.1、npm 10.9.8。项目注册和用户插件各有一份 dev.8，共用三个既有 IMAP 绑定。当前会话 14 个工具，尚有旧互发入口，缺转发。已用指定轮次核对范围。锁文件安装 npm ci --ignore-scripts 通过。
+- [x] 基线 b045d35，功能分支 codex/chat-review-batch。macOS arm64、Node 22.23.1、npm 10.9.8。升级前项目注册和用户插件各有一份 dev.8，共用三个既有 IMAP 绑定。旧会话 14 个工具，尚有旧互发入口，缺转发。已用指定轮次核对范围。锁文件安装 npm ci --ignore-scripts 通过。
 - [x] A　桌面 26.1215.41732，自带 CLI 0.179.0-alpha.5.1。scripts/chat-probe.mjs 使用合成数据对比 MCP Apps、form、openai/form。vitest run tests/integration/chat-probe.test.ts 通过，MCP Apps 分轮实测收到本人取消和准确编辑。正式卡片与长文展开复核见 E。参考 [Codex app-server](https://learn.chatgpt.com/docs/app-server)、[MCP 表单](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation)、[交互组件](https://developers.openai.com/plugins/build/chatgpt-ui)。
 - [x] B　源码和开发包统一审阅，停用历史审批和免审入口。日常安装切换见 F。
 - [x] C　指定样本已只读复核，复旦真实回复线程头和引用读回一致，合成转发经三位收件人核对。
 - [x] D　逐人投递、节流、取消与回执通过隔离验证。真人投递见 E。
 - [x] E　隔离协议、签名候选版、真人取消和编辑、三人实收已验证。单人回复已核对发件端，收件端另列。
-- [ ] F　推送及 PR、同包升级和跨项目复验。
+- [x] F　[草稿 PR #1](https://github.com/lc13-JDI/MailAster/pull/1) 已提交，同包升级、跨项目复验及日常插件真人取消通过。
 
 ### 当前开发核验
 
@@ -121,5 +121,16 @@
 
 - F　检查 ce82f08 和 9024f73 两个提交的差异和历史后，仅推送至 origin 的 codex/chat-review-batch。创建面向 main 的[草稿 PR #1](https://github.com/lc13-JDI/MailAster/pull/1)，返回的 head 与本地一致，未合并。独立查询 [Actions 检查](https://github.com/lc13-JDI/MailAster/actions/runs/50784295346/job/156718321848)显示运行环境不可用，未分配执行器，零步骤执行。801 项为本机结果，远端 Linux 测试未执行。
 - F　PR 创建后执行 install.command，从 dev.8 升级到 0.1.0-dev.9。逐字节核对已安装程序包的全部文件与验收签名包一致，安装清单 22 份文件摘要匹配，启动器未变。原账号配置和已有 12 份回执的摘要未变。旧项目手工覆盖已撤下，原始配置备份仅留本机。
-- F　项目内和项目外分别创建临时 Codex 会话，通过 mcpServerStatus/list 核对各自只有一个 dev.9 服务，16 个公开工具，包括转发、查询回执和停发，没有旧互发工具。两个会话实际调用 list_accounts，三家均标记需要聊天审阅。管理邮箱菜单选择列出账号再退出，显示三个绑定、查询投递结果，无旧审批和互发入口。QQ、复旦、163 分别执行 authorize-upgrade --check-only 与 account check，无需重新授权，IMAP、SMTP 认证和文件夹识别均成功。日常版真人取消待核对。
+- F　项目内和项目外分别创建临时 Codex 会话，通过 mcpServerStatus/list 核对各自只有一个 dev.9 服务，16 个公开工具，包括转发、查询回执和停发，没有旧互发工具。两个会话实际调用 list_accounts，三家均标记需要聊天审阅。管理邮箱菜单选择列出账号再退出，显示三个绑定、查询投递结果，无旧审批和互发入口。QQ、复旦、163 分别执行 authorize-upgrade --check-only 与 account check，无需重新授权，IMAP、SMTP 认证和文件夹识别均成功。
 - F　复核 Codex 缓存仅有一个 MailAster 版本，注册内容与日常安装目录完全相同。日常 CLI 帮助列出 status、archive-check、repair，无 approve、submit-internal 或 internal-sending，安装目录无独立审批程序。
+- F　升级后本人在日常插件中取消 QQ 新信卡片。只新增一份 QQ 回执，状态 cancelled，接受和拒绝均为零，没有 Message-ID 或投递内容摘要，无归档或草稿清理。复核旧回执及账号配置未变。全部真实投递共四封，均由本人在复旦账号的正式卡片中确认。
+
+### 本轮验收结果
+
+| 邮箱 | 登录与钥匙串 | 桌面审阅 | 实际收发 |
+| --- | --- | --- | --- |
+| 复旦 | 通过 | 整批取消、编辑、逐人转发、单人回复 | 三人反馈实收，正文和附件正确。回复已核对发件端及归档，收件端未确认 |
+| QQ | 通过 | 日常版新信取消，零投递 | 未实投 |
+| 163 | 通过 | 统一审阅策略通过隔离测试 | 未实投 |
+
+本机 801 项测试通过。远端 Linux 测试尚未运行。长名单和原文末尾经过合成测试，回执不记录本人具体展开位置。HTML 转发保留可见文字和可定位的内嵌图片，原样式和外部图片有损失。
