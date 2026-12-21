@@ -46,6 +46,7 @@ export interface PendingSend {
   subject: string;
   body: string;
   quote?: string;
+  webQuote?: { kind: "reply" | "forward"; tail: string };
   warning?: string;
   batch?: { id:string; index:number; size:number };
   duplicates?: number;

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 it("validates the actual public tarball and the frozen launcher's minimum macOS release", () => {
-  const archive = "distribution/mailaster-0.1.0-dev.9.tgz";
+  const archive = "distribution/mailaster-0.1.0-dev.12.tgz";
   const bytes = readFileSync(archive);
   const digest = createHash("sha256").update(bytes).digest("hex");
   const install = readFileSync("install.command","utf8");

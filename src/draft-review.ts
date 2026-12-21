@@ -1,3 +1,4 @@
+import { splitWebDraft } from "./fudan-web.js";
 import { splitReply } from "./conversation.js";
 import type { PendingSend } from "./pending.js";
 import type { MailProvider } from "./providers/interface.js";
@@ -6,11 +7,12 @@ import { MAX_TOTAL_ATTACHMENT_BYTES } from "./security/attachment-loader.js";
 
 type DraftReview = Pick<
   PendingSend,
-  "from" | "to" | "cc" | "bcc" | "subject" | "body" | "html" | "attachments" | "quote" | "references" | "inReplyTo"
+  "from" | "to" | "cc" | "bcc" | "subject" | "body" | "html" | "attachments" | "quote" | "webQuote" | "references" | "inReplyTo"
 >;
 
-export async function reviewDraft(provider: MailProvider, draftId: string): Promise<DraftReview> {
-  const draft = await provider.readMessage(draftId);
+export async function reviewDraft(provider: MailProvider, draftId: string, web = false): Promise<DraftReview> {
+  const draft = web ? await provider.readMessage(draftId, { preferHtml: true }) : await provider.readMessage(draftId);
+  const native = web ? splitWebDraft(draft) : undefined;
   const attachments = [];
   let total = 0;
   for (const part of draft.attachments) {
@@ -39,6 +41,7 @@ export async function reviewDraft(provider: MailProvider, draftId: string): Prom
     subject: draft.subject,
     ...(parts?.quote ? parts : { body: draft.body }),
     html: !!draft.bodyIsHtml,
+    ...native,
     attachments,
   };
 }

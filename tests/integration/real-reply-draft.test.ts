@@ -125,7 +125,19 @@ it("delivers the edited reply to its original peer once and resumes the same pro
       "sys.stdout.write(message.get_body(preferencelist=('plain',)).get_content())",
     ].join("\n")], { input: submittedWire, encoding: "utf8" });
     expect(finalBody).toContain(bodies[1].trimEnd());
-    expect(finalBody).toContain("> Synthetic acceptance, please reply.");
+    expect(finalBody).toContain("Original ------------------");
+    expect(finalBody).toContain("\nSynthetic acceptance, please reply.");
+    expect(finalBody).not.toContain("> Synthetic");
+    const html = execFileSync("python3", ["-c", [
+      "import sys, email.policy",
+      "from email.parser import BytesParser",
+      "message = BytesParser(policy=email.policy.default).parsebytes(sys.stdin.buffer.read())",
+      "sys.stdout.write(message.get_body(preferencelist=('html',)).get_content())",
+    ].join("\n")], { input: submittedWire, encoding: "utf8" });
+    expect(html).toContain(bodies[1].trimEnd());
+    expect(html).toContain("background:#efefef;padding:8px;");
+    expect(html).toContain("<div>Synthetic acceptance, please reply.</div>");
+    expect(html.match(/<includetail>/g)).toHaveLength(1);
     const delivered = await fixture.control({});
     expect(delivered.deliveries).toEqual([["sender@example.com"], ["receiver@example.com"]]);
     expect(delivered.received).toHaveLength(1);

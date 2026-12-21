@@ -81,7 +81,7 @@ async function emptyAccountsInNewChat(directory = cwd) {
       await new Promise(resolve => setTimeout(resolve, 300));
     }
     assert.equal(server?.serverInfo?.name, 'mailaster', 'Plugin MCP handshake missing.');
-    assert.equal(server.serverInfo.version, '0.1.0-dev.9');
+    assert.equal(server.serverInfo.version, '0.1.0-dev.12');
     assert.equal(Object.keys(server.tools).length, 16);
     assert(server.tools.read_email && server.tools.update_draft && server.tools.forward_email && server.tools.delivery_status && !server.tools.submit_internal, 'Incomplete MailAster inventory.');
     const result = await request('mcpServer/tool/call', { threadId: id, server: server.name, tool: 'list_accounts', arguments: {} });
@@ -127,7 +127,7 @@ async function checkExistingProject() {
       throw new Error('Previous project MCP handshake missing.');
     });
   }
-  const onlyManual = rows => rows.length === 1 && rows[0].name === 'mailaster' && rows[0].serverInfo?.version === '0.1.0-dev.9' &&
+  const onlyManual = rows => rows.length === 1 && rows[0].name === 'mailaster' && rows[0].serverInfo?.version === '0.1.0-dev.12' &&
     rows[0].tools.read_email && !rows[0].tools.update_draft;
   const alreadyOverridden = readFileSync(configFile, 'utf8') === original + override;
   if (!alreadyOverridden) {

@@ -1,6 +1,7 @@
 import { planRecipients, checkPrivateCopy,readRecipients,listDigest } from "../batch.js";
 import { randomUUID } from "node:crypto";
-import { composeBody, quoteMessage, sourceFiles } from "../conversation.js";
+import { composeReviewed, fudanQuote, isFudan, previousReply, senderName, webReplySubject } from "../fudan-web.js";
+import { quoteMessage, sourceFiles } from "../conversation.js";
 import { registerTool, lookupAccount, type ToolContext, type ToolResult } from "./registry.js";
 import { loadAttachments } from "../security/attachment-loader.js";
 import { checkOutgoing } from "../security/send-guard.js";
@@ -110,7 +111,7 @@ export function attachmentSpecs(paths: string[], loaded: Attachment[] | undefine
 // Only the current chat receives a live review handle.
 export function queueOutgoing(gate: OutgoingGate, spec: Omit<PendingSend, "id" | "createdAt" | "reason" | "taintedBy">): ToolResult {
   if (gate.imapAliases && gate.accountEmail) imapSender(gate.accountEmail, gate.imapAliases, spec.from);
-  const pending = queueSend({ ...spec, configDigest:gate.configDigest, accountEmail: gate.accountEmail, accountId: gate.accountId, from: spec.from ?? gate.accountEmail, reason: gate.queueReason ?? "approval", taintedBy: gate.taintedBy });
+  const pending = queueSend({ ...spec, configDigest:gate.configDigest, accountEmail: gate.accountEmail, accountId: gate.accountId, from: senderName(gate.accountManager?.getAccount(spec.account), spec.from) ?? gate.accountEmail, reason: gate.queueReason ?? "approval", taintedBy: gate.taintedBy });
   gate.onPrepared?.(pending);
   const why = gate.queueReason === "untrusted-read"
     ? `This session read mail from ${gate.taintedBy}, an address account "${spec.account}" has never written to, so sends are held for the user's approval (untrustedReadLock).`
@@ -150,7 +151,7 @@ function queueCopies(gate:OutgoingGate, spec:Outgoing, plan:ReturnType<typeof pl
   if(variants && (plan.duplicates || variants.length!==plan.to.length)) throw Error("Provide exactly one body per distinct recipient.");
   if(spec.attachments.some(a=>/\.eml$/i.test(a.name) || a.mimeType==="message/rfc822"))
     throw Error("Original email files may contain private headers. Remove them before individual delivery.");
-  checkPrivateCopy(plan.to,[spec.subject,spec.quote??"",...spec.attachments.map(a=>a.name),...(variants??[spec.body])]);
+  checkPrivateCopy(plan.to,[spec.subject,spec.quote??"",spec.webQuote?.tail??"",...spec.attachments.map(a=>a.name),...(variants??[spec.body])]);
   const id=randomUUID();
   const results=plan.to.map((address,index)=>queueOutgoing(gate,{...spec,to:[address],body:variants?.[index]??spec.body,
     batch:{id,index,size:plan.to.length}}));
@@ -216,7 +217,7 @@ registerTool(
     const attachments = loadAttachments(attachmentPaths);
     const subject = stripFencing(args.subject as string);
     const body = stripFencing(args.body as string);
-    const from = args.from as string | undefined;
+    const from = senderName(lookupAccount(ctx, account), args.from as string | undefined);
     const html = args.html as boolean | undefined;
     const options = {
       from,
@@ -244,7 +245,8 @@ registerTool(
       properties: {
         account: { type: "string", description: "Account alias" },
         message_id: { type: "string", description: "Message ID to reply to" },
-        body: { type: "string", description: "Reply body" },
+        body: { type: "string", description: "Reply body. Use an empty string only when copying a previous reply." },
+        reuse_reply_id: { type: "string", description: "Only when explicitly requested, reuse the subject and introduction of a Fudan web reply in Sent to this exact parent and sole recipient. Supply an empty body. Still requires review." },
         from: fromSchema,
         reply_all: { type: "boolean", description: "Reply to all recipients (default false)" },
         save_as_draft: { type: "boolean", description: "Save an editable server draft addressed to the original reply recipients. Returns its Draft ID for reading and editing." },
@@ -263,8 +265,8 @@ registerTool(
     const cc = strings(args.cc);
     const bcc = strings(args.bcc);
     const provider = await ctx.getProvider(account);
-    const original = await provider.readMessage(messageId);
     const config = lookupAccount(ctx, account);
+    const original = isFudan(config) ? await provider.readMessage(messageId, { preferHtml: true }) : await provider.readMessage(messageId);
     const self = [config?.email, ...(config?.provider === "imap" ? config.selfAliases ?? [] : []), args.from as string].filter((a): a is string => !!a);
     const targets = replyRecipients(original, args.reply_all === true, self);
     const derived = [...targets.to, ...targets.cc];
@@ -283,13 +285,24 @@ registerTool(
     if (targets.to.length + finalCc.length + finalBcc.length === 0) return refuse("No external reply recipients remain. Specify a recipient.");
     const attachmentPaths = strings(args.attachments);
     const attachments = loadAttachments(attachmentPaths);
-    const body = stripFencing(args.body as string);
-    const from = args.from as string | undefined;
+    let body = stripFencing(args.body as string);
+    const from = senderName(config, args.from as string | undefined);
     const html = args.html as boolean | undefined;
-    const quote = quoteMessage(original,"reply");
-    const composed = composeBody(body,quote,!!html);
+    let subject = (isFudan(config) ? webReplySubject : ensureReplyPrefix)(stripFencing(original.subject));
+    if (args.reuse_reply_id !== undefined) {
+      if (!isFudan(config) || !provider.readSentMessage || args.body || html || args.from || args.reply_all ||
+          cc.length || bcc.length || attachmentPaths.length || saveAsDraft || gate.draftsOnly)
+        return refuse("Only an unmodified, single Fudan reply can use a previous introduction.");
+      const sent = await provider.readSentMessage(args.reuse_reply_id as string);
+      const copy = previousReply(sent, original, config.email, targets.to);
+      subject = stripFencing(copy.subject);
+      body = stripFencing(copy.body);
+    }
+    const native = isFudan(config) ? fudanQuote(original, "reply", config) : undefined;
+    const quote = native?.quote ?? quoteMessage(original,"reply");
     if (saveAsDraft || gate.draftsOnly) {
-      const id = await gate.provider.createDraft(targets.to, ensureReplyPrefix(stripFencing(original.subject)), composed.body, {
+      const composed = composeReviewed(body,quote,!!html,attachments,native?.webQuote);
+      const id = await gate.provider.createDraft(targets.to, subject, composed.body, {
         from,
         cc: finalCc.length ? finalCc : undefined, bcc: finalBcc.length ? finalBcc : undefined,
         html: composed.html, inReplyTo: messageId, attachments,
@@ -298,10 +311,13 @@ registerTool(
       return { content: [{ type: "text", text: `${message} Draft ID: ${id}` }] };
     }
     const thread = await provider.getReplyHeaders?.(messageId);
+    if (args.reuse_reply_id && (!thread?.inReplyTo || thread.inReplyTo !== original.rfcMessageId))
+      return refuse("The parent message changed. Select it again before reviewing this reply.");
     return queueOutgoing(gate, {
       account, tool: "reply_email", action: { kind: "reply", messageId, replyAll: args.reply_all === true },
-      from, to: targets.to, cc: finalCc, bcc:finalBcc, subject: ensureReplyPrefix(stripFencing(original.subject)), body, html,
-      quote, warning: original.bodyIsHtml ? "原信 HTML 已转换为可见文字，样式和远程图片未保留。" : undefined,
+      from, to: targets.to, cc: finalCc, bcc:finalBcc, subject, body, html,
+      quote, webQuote: native?.webQuote,
+      warning: native ? "复旦云邮箱网页版式。已过滤脚本和跟踪图片，部分样式可能简化。回复不带原附件。" : original.bodyIsHtml ? "原信 HTML 已转换为可见文字，样式和远程图片未保留。" : undefined,
       ...thread, attachments: attachmentSpecs(attachmentPaths, attachments),
     });
   }
@@ -340,30 +356,33 @@ registerTool(
     const attachmentPaths = strings(args.attachments);
     const attachments = loadAttachments(attachmentPaths);
     const message = args.message ? stripFencing(args.message as string) : undefined;
-    const from = args.from as string | undefined;
+    const from = senderName(lookupAccount(ctx, account), args.from as string | undefined);
     const html = args.html as boolean | undefined;
     const original = await gate.provider.readMessage(messageId, {preferHtml:true});
     const draftSource = original.isDraft || messageId.startsWith("draft-");
     const sourceDraftFingerprint = draftSource ? await gate.provider.draftFingerprint?.(messageId) : undefined;
     if (draftSource && !sourceDraftFingerprint) return refuse("Cannot verify this source draft. Reopen it before forwarding.");
-    const quote = quoteMessage(original,"forward",plan.individual || to.length>1);
+    const config = lookupAccount(ctx, account);
+    const native = isFudan(config) ? fudanQuote(original, "forward", config, plan.individual || to.length > 1) : undefined;
+    const quote = native?.quote ?? quoteMessage(original,"forward",plan.individual || to.length>1);
     if (plan.individual && original.attachments.some(a=>a.mimeType==="message/rfc822" || /\.eml$/i.test(a.filename))) {
       return refuse("An attached original email can contain private routing headers. Prepare a clean copy for individual delivery.");
     }
     const originals = await sourceFiles(gate.provider,original,attachments?.reduce((n,a)=>n+a.data.length,0));
     const all = [...(attachments ?? []),...originals.files];
-    const composed = composeBody(message??"",quote,!!html,all);
-    const subject = ensureForwardPrefix(stripFencing(original.subject));
+    const originalSubject = stripFencing(original.subject);
+    const subject = native && !/^\s*fwd?\s*:/i.test(originalSubject) ? "Fw:" + originalSubject : ensureForwardPrefix(originalSubject);
     if (gate.draftsOnly) {
       if (plan.individual || args.individual_bodies) return refuse("Individual delivery unavailable in draftsOnly mode. No shared draft created.");
+      const composed = composeReviewed(message??"",quote,!!html,all,native?.webQuote);
       const id = await gate.provider.createDraft(to, subject, composed.body, { from, html:composed.html, attachments:all });
       return { content: [{ type: "text", text: `Account "${account}" is configured draftsOnly. Forward draft ID: ${id}` }] };
     }
     return queueCopies(gate, {
       account, tool: "forward_email", action: { kind: "forward", messageId, sourceDraftFingerprint },
-      from, to, cc: [], bcc: [], subject, body: message ?? "", quote, html,
+      from, to, cc: [], bcc: [], subject, body: message ?? "", quote, webQuote: native?.webQuote, html,
       warning: "请检查历史内容和原附件中的个人信息。"+(original.structure?.embedded ? "随附原邮件可能含有完整邮件头和隐藏收件信息。" : "")+
-        (original.bodyIsHtml || original.structure?.html ? "保留可见文字和可定位的内嵌图片，外部图片和样式省略。无法定位的图片列在文末。" : ""),
+        (native ? "复旦云邮箱网页版式。保留安全排版和内嵌图片，过滤脚本和跟踪图片。" : original.bodyIsHtml || original.structure?.html ? "保留可见文字和可定位的内嵌图片，外部图片和样式省略。无法定位的图片列在文末。" : ""),
       attachments: [...attachmentSpecs(attachmentPaths, attachments), ...originals.specs],
     },plan,args.individual_bodies ? strings(args.individual_bodies).map(stripFencing) : undefined);
   }
@@ -399,7 +418,7 @@ registerTool(
     if (isRefusal(gate)) return gate;
     const attachments = loadAttachments(args.attachments as string[] | undefined);
     const id = await gate.provider.createDraft(to, stripFencing(args.subject as string), stripFencing(args.body as string), {
-      from: args.from as string | undefined,
+      from: senderName(lookupAccount(ctx, account), args.from as string | undefined),
       cc: cc.length ? cc : undefined, bcc: bcc.length ? bcc : undefined,
       html: args.html as boolean | undefined, inReplyTo: args.in_reply_to as string | undefined,
       attachments,

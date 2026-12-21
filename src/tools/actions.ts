@@ -1,3 +1,4 @@
+import { isFudan } from "../fudan-web.js";
 import { reviewDraft } from "../draft-review.js";
 import { registerTool, lookupAccount, sanitizeErrorMessage } from "./registry.js";
 import { redactTokens } from "../security/sanitize.js";
@@ -126,7 +127,7 @@ registerTool(
       return { content: [{ type: "text", text: "Refused: this provider cannot fingerprint the draft. Queue a new message with its contents." }], isError: true };
     }
     const fingerprint = await provider.draftFingerprint(draftId);
-    const reviewed = await reviewDraft(provider, draftId);
+    const reviewed = await reviewDraft(provider, draftId, isFudan(lookupAccount(ctx, account)));
     return queueOutgoing(gate, {
       account, tool: "send_draft", action: { kind: "sendDraft", draftId, fingerprint },
       warning:"按所示正文和附件重新生成邮件，其他备选正文、自定义邮件头及原签名验证信息不随信寄出。",

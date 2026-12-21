@@ -455,6 +455,13 @@ export class ImapProvider implements MailProvider {
     return this.fetchMessage(messageId, options?.preferHtml);
   }
 
+  async readSentMessage(messageId: string): Promise<EmailMessage> {
+    const { folder } = decodeImapId(messageId, this.accountKey ?? this.email, false);
+    if (!messageId.startsWith("imap-") || folder !== await this.findSpecialFolder("\\Sent"))
+      throw Error("Choose a previous reply from this account's Sent folder.");
+    return this.fetchMessage(messageId, true);
+  }
+
   private async fetchMessage(messageId: string, preferHtml = false): Promise<EmailMessage> {
     const { uid, folder, lock } = await this.lockMessage(messageId);
     try {

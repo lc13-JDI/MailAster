@@ -157,6 +157,7 @@ export interface MailProvider {
   searchMessages(query: string, maxResults?: number, folder?: string): Promise<EmailSummary[]>;
   findMessageIds(query: string, folder?: string, maxResults?: number): Promise<string[]>;
   readMessage(messageId: string, options?: { preferHtml?: boolean }): Promise<EmailMessage>;
+  readSentMessage?(messageId: string): Promise<EmailMessage>;
   readThread(threadId: string): Promise<EmailThread>;
   sendMessage(to: string[], subject: string, body: string, options?: SendOptions): Promise<string>;
   replyToMessage(messageId: string, body: string, options?: ReplyOptions): Promise<string>;

@@ -44,6 +44,7 @@ macOS 程序包包含原生启动器和邮件处理程序（worker）。包内�
 | [ee-first](https://registry.npmjs.org/ee-first/1.1.1) | 1.1.1 | MIT |
 | [encodeurl](https://registry.npmjs.org/encodeurl/2.0.0) | 2.0.0 | MIT |
 | [encoding-japanese](https://registry.npmjs.org/encoding-japanese/2.2.0) | 2.2.0 | MIT |
+| [entities](https://registry.npmjs.org/entities/6.0.1) | 6.0.1 | BSD-2-Clause |
 | [es-define-property](https://registry.npmjs.org/es-define-property/1.0.1) | 1.0.1 | MIT |
 | [es-errors](https://registry.npmjs.org/es-errors/1.3.0) | 1.3.0 | MIT |
 | [es-object-atoms](https://registry.npmjs.org/es-object-atoms/1.1.1) | 1.1.1 | MIT |
@@ -106,6 +107,7 @@ macOS 程序包包含原生启动器和邮件处理程序（worker）。包内�
 | [on-exit-leak-free](https://registry.npmjs.org/on-exit-leak-free/2.1.2) | 2.1.2 | MIT |
 | [on-finished](https://registry.npmjs.org/on-finished/2.4.1) | 2.4.1 | MIT |
 | [once](https://registry.npmjs.org/once/1.4.0) | 1.4.0 | ISC |
+| [parse5](https://registry.npmjs.org/parse5/7.3.0) | 7.3.0 | MIT |
 | [parseurl](https://registry.npmjs.org/parseurl/1.3.3) | 1.3.3 | MIT |
 | [path-key](https://registry.npmjs.org/path-key/3.1.1) | 3.1.1 | MIT |
 | [path-to-regexp](https://registry.npmjs.org/path-to-regexp/8.4.0) | 8.4.0 | MIT |

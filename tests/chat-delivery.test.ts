@@ -201,3 +201,44 @@ it("keeps a rejected recipient distinct, retains the per-person edits and takes 
   expect(submit).toHaveBeenCalledTimes(3);
   for (const [i, [wire]] of submit.mock.calls.entries()) expect(wire.raw.toString()).toContain(edits[i]);
 }, 20000);
+
+it("submits only the reviewed Fudan reply edit with the Chinese sender, original thread and HTML history", async () => {
+  const path = join(root, "accounts.json");
+  const bindings = JSON.parse(readFileSync(path, "utf8"));
+  bindings.accounts.test.displayName = "林小雨";
+  writeFileSync(path, JSON.stringify(bindings));
+  const id = "<initial@example.net>";
+  const source = {
+    id:"parent", from:"同学 <friend@example.net>", to:["sender@example.com"], cc:[], bcc:[],
+    subject:"讨论", date:"2026-03-01T01:10:00Z", rfcMessageId:id,
+    bodyIsHtml:true, body:"<div>中文原信</div><div><br></div><div>末段</div>", attachments:[],
+  };
+  const testSession = createToolSession(async () => ({
+    type:"imap", readMessage:vi.fn().mockResolvedValue(source),
+    getReplyHeaders:async()=>({inReplyTo:id,references:id}), submitPrepared:submit,
+  }) as unknown as MailProvider);
+  const cards = new CardSession(() => true, 0);
+  const result = await testSession.call("reply_email",{account,message_id:"parent",body:"换掉这句话"},cards) as any;
+  const review = result._meta.review;
+  expect(review.from).toBe("林小雨 <sender@example.com>");
+  expect(review.quote).toContain("中文原信");
+  expect(review.bodies).toEqual(["换掉这句话"]);
+  expect(submit).not.toHaveBeenCalled();
+  await cards.resolve({token:review.token, action:"dispatch", bodies:["已编辑 <确认>"]},new AbortController().signal);
+  expect(submit).toHaveBeenCalledTimes(1);
+  const wire = submit.mock.calls[0][0];
+  expect(wire.envelope).toEqual({from:"sender@example.com",to:["friend@example.net"]});
+  const raw=wire.raw.toString();
+  expect(raw).toContain("From: =?utf-8?B?"+Buffer.from("林小雨").toString("base64")+"?= <sender@example.com>");
+  expect(raw).toContain("To: =?utf-8?B?"+Buffer.from("同学").toString("base64")+"?= <friend@example.net>");
+  expect(raw).toContain("In-Reply-To: "+id);
+  expect(raw).toContain("References: "+id);
+  const parts=raw.split("Content-Transfer-Encoding: base64\r\n\r\n").slice(1)
+    .map(part=>Buffer.from(part.split("\r\n--")[0],"base64").toString());
+  expect(parts).toHaveLength(2);
+  expect(parts[0]).toContain("已编辑 <确认>");
+  expect(parts[1]).toContain("<div>已编辑 &lt;确认&gt;</div>");
+  expect(parts[1]).toContain("<div>中文原信</div><div><br></div><div>末段</div>");
+  expect(parts.join("")).not.toContain("换掉这句话");
+  cards.close();
+});

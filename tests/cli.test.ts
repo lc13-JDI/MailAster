@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { deliverReviewed, formatPending, hiddenCharacterCount, runCli } from "../src/cli.js";
@@ -70,6 +70,33 @@ afterEach(() => {
 
 const sent = () => vi.mocked(provider.sendMessage).mock.calls.length + vi.mocked(provider.replyToMessage).mock.calls.length
   + vi.mocked(provider.forwardMessage).mock.calls.length + vi.mocked(provider.sendDraft).mock.calls.length;
+
+describe("mailaster html-source", () => {
+  it("saves only the requested decoded HTML to an exclusive private text file, without printing it", async () => {
+    configure({ provider: "imap", accountId: "owner" });
+    const key = encodeImapId("owner", "Sent", "11", 23, false);
+    const body = "<div>PRIVATE &amp; markup</div>";
+    Object.assign(provider, { readMessage: vi.fn().mockResolvedValue({ body, bodyIsHtml: true }), close: vi.fn() });
+    const file = join(realpathSync(attDir), "source.txt");
+    const invoke = (handle = key) => runCli(["html-source", "personal", file], {
+      getProvider: async () => provider, print, readMessageHandle: () => handle,
+    });
+    expect(await invoke(encodeImapId("other", "Sent", "11", 23, false))).toBe(1);
+    expect(provider.readMessage).not.toHaveBeenCalled();
+    expect(await invoke()).toBe(0);
+    expect(provider.readMessage).toHaveBeenCalledWith(key, { preferHtml: true });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readFileSync(file, "utf8")).toBe(body);
+    expect(await invoke()).toBe(1);
+    unlinkSync(file);
+    vi.mocked(provider.readMessage).mockResolvedValueOnce({ body } as any).mockRejectedValueOnce(new Error("PRIVATE"));
+    expect(await invoke()).toBe(1);
+    expect(await invoke()).toBe(1);
+    expect(existsSync(file)).toBe(false);
+    expect(printed()).not.toContain("PRIVATE");
+    expect(sent()).toBe(0);
+  });
+});
 
 describe("mailaster draft-check", () => {
   it("prints only the two-draft report and conceals raw failure details", async () => {

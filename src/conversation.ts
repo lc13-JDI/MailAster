@@ -26,9 +26,14 @@ export function quoteMessage(source: EmailMessage, kind: "reply" | "forward", pr
   }
   const cids = reply ? [] : source.attachments.flatMap((a) => (a.cid ? [a.cid] : []));
   const plain = clean(source.bodyIsHtml ? htmlToVisibleText(source.body, cids).text : source.body);
+  const history = redactHistory(plain, conceal);
+  return clean(labels.join("\n")) + "\n\n" + (reply ? history.replace(/^/gm, "> ") : history);
+}
+
+export function redactHistory(plain: string, conceal: boolean): string {
   // An earlier mailer may have pasted a folded address header into the body.
   let suppressContinuation = false;
-  const history = plain
+  return plain
     .split("\n")
     .flatMap((line) => {
       const value = line.replace(/^(?:[ \t]*>[ \t]?)+/, "");
@@ -42,7 +47,6 @@ export function quoteMessage(source: EmailMessage, kind: "reply" | "forward", pr
       return [line];
     })
     .join("\n");
-  return clean(labels.join("\n")) + "\n\n" + (reply ? history.replace(/^/gm, "> ") : history);
 }
 
 export function mergeBody(body: string, quote?: string): string {

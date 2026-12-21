@@ -14,6 +14,8 @@ export interface BuildMimeOptions {
   inReplyTo?: string;
   references?: string;
   html?: boolean;
+  /** Plain-text counterpart of the same reviewed HTML introduction and history. */
+  alternativeText?: string;
   wrapBodyInMultipart?: boolean;
   attachments?: Attachment[];
 }
@@ -124,6 +126,19 @@ export function buildRawMimeMessage(opts: BuildMimeOptions): Buffer {
   if (opts.references) headers.push(`References: ${stripCRLF(opts.references)}`);
   headers.push("MIME-Version: 1.0");
 
+  const alternative: string[] = [];
+  if (opts.alternativeText !== undefined) {
+    if (!opts.html) throw Error("An HTML alternative is required.");
+    const alt = "----=_Alt_" + randomBytes(12).toString("hex");
+    alternative.push('Content-Type: multipart/alternative; boundary="' + alt + '"', "");
+    for (const [type, text] of [["plain", opts.alternativeText], ["html", opts.body]]) {
+      alternative.push("--" + alt, "Content-Type: text/" + type + "; charset=utf-8",
+        "Content-Transfer-Encoding: base64", "", base64Wrap(Buffer.from(text.replace(/\r\n?|\n/g, "\r\n"))));
+    }
+    alternative.push("--" + alt + "--", "");
+    if (!hasAttachments) return Buffer.from([...headers, ...alternative].join("\r\n"));
+  }
+
   if (!hasAttachments && !opts.wrapBodyInMultipart) {
     headers.push(`Content-Type: ${bodyContentType}`);
     headers.push("Content-Transfer-Encoding: 8bit");
@@ -136,10 +151,12 @@ export function buildRawMimeMessage(opts: BuildMimeOptions): Buffer {
 
   const parts: string[] = [];
   parts.push(`--${boundary}`);
-  parts.push(`Content-Type: ${bodyContentType}`);
-  parts.push("Content-Transfer-Encoding: 8bit");
-  parts.push("");
-  parts.push(opts.body);
+  if (alternative.length) parts.push(...alternative);
+  else if (opts.html && Buffer.byteLength(opts.body) > 990) {
+    parts.push(`Content-Type: ${bodyContentType}`, "Content-Transfer-Encoding: base64", "", base64Wrap(Buffer.from(opts.body)));
+  } else {
+    parts.push(`Content-Type: ${bodyContentType}`, "Content-Transfer-Encoding: 8bit", "", opts.body);
+  }
 
   for (const att of opts.attachments ?? []) {
     const safeName = stripCRLF(att.filename);

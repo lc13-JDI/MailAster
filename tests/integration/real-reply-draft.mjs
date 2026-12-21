@@ -178,8 +178,13 @@ export async function verifyEditedReply({ connect, configDir, baselineDir = conf
         copy.subject === source.subject && copy.body === source.body && sameList(copy.files,source.files) && !copy.cc && !copy.bcc);
     }
     const refs = header(source.refs + ' ' + source.id);
+    const historyMatches = (text, intro) => {
+      if (me.preset !== "fudan") return text.startsWith(intro+"\n\n\n---------- 原邮件") && text.includes("> "+source.body.trimEnd());
+      return text.startsWith(intro+"\n") && /^\n{1,3}------------------ Original ------------------\nFrom: /.test(text.slice(intro.length)) &&
+        text.includes("\nSubject: "+original.subject+"\n") && text.endsWith("\n"+source.body.trimEnd());
+    };
     const verified = (msg, body) => msg.from === from && msg.to === to && !msg.cc && !msg.bcc && !msg.files.length &&
-      (!msg.replyTo || strictAddress(msg.replyTo) === from) && msg.subject === subject && msg.body.startsWith(body+"\n\n\n---------- 原邮件") && msg.body.includes("> "+source.body.trimEnd()) &&
+      (!msg.replyTo || strictAddress(msg.replyTo) === from) && msg.subject === subject && historyMatches(msg.body,body) &&
       (!msg.parent || msg.parent === source.id) && msg.refs === refs && mimeId.test(msg.id);
     const since = instant(start - 900_000);
     stage = 'identify-draft-folder';
@@ -316,7 +321,7 @@ export async function verifyEditedReply({ connect, configDir, baselineDir = conf
     if(captured && digest(captured)===receipt.wireSha256) {
       const wire=parseWire(captured);
       requireMatch(wire.id===receipt.messageId && wire.parent===source.id && header(wire.rawParent)===source.id && header(wire.refs)===refs && wire.subject===subject &&
-        normalizedBody(wire.body).startsWith(finalBody+"\n\n\n---------- 原邮件") && wire.sender.length===1 && strictAddress(wire.sender[0])===from && wire.to.length===1 &&
+        historyMatches(normalizedBody(wire.body),finalBody) && wire.sender.length===1 && strictAddress(wire.sender[0])===from && wire.to.length===1 &&
         strictAddress(wire.to[0])===to && !wire.cc.length && !wire.bcc.length && !wire.files.length);
       if (note.wireVerified!==receipt.wireSha256 || note.step!=='delivered') {
         note.wireVerified=receipt.wireSha256; note.step='delivered'; storeJournal(journalPath,note);

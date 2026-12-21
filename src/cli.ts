@@ -1,6 +1,8 @@
 import { checkPrivateCopy } from "./batch.js";
-import { composeBody, sourceFiles } from "./conversation.js";
-import { readFileSync } from "node:fs";
+import { composeReviewed, isFudan, senderName } from "./fudan-web.js";
+import { sourceFiles } from "./conversation.js";
+import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { decodeImapId } from "./providers/imap-id.js";
 import type { ArchiveIdentity } from "./providers/sent-diagnostics.js";
 import { reviewDraft } from "./draft-review.js";
@@ -10,6 +12,7 @@ import { AccountManager, type AccountConfig } from "./accounts.js";
 import { createProvider } from "./provider-factory.js";
 import { loadAttachments } from "./security/attachment-loader.js";
 import { checkOutgoing } from "./security/send-guard.js";
+import { htmlToVisibleText } from "./security/html-text.js";
 import { stripInvisibleChars } from "./security/sanitize.js";
 import { recordSend } from "./sendlog.js";
 import { checkDraftRecipients, extractAddress, imapSender } from "./providers/headers.js";
@@ -26,6 +29,7 @@ export interface CliDeps {
   print?: (line: string) => void;
   now?: () => number;
   readArchiveCandidate?: () => string;
+  readMessageHandle?: () => string;
 }
 
 const USAGE = [
@@ -36,6 +40,7 @@ const USAGE = [
   "mailaster account reauth <alias> [preset]      renew local credentials",
   "mailaster account remove <alias>               unlink the local mailbox",
   "mailaster tool <name>     call a MailAster tool with JSON arguments on stdin",
+  "mailaster html-source <alias> <new-file.txt>  save one decoded HTML part privately. IMAP handle on stdin",
   "mailaster archive-check <id> [--candidate-stdin]  inspect Sent read-only; optional scoped Sent message handle on stdin",
   "mailaster draft-check <alias> <older-id> <newer-id>  compare two stored drafts read-only",
   "mailaster pending         list requests waiting for approval",
@@ -168,10 +173,11 @@ export async function deliverReviewed(spec: PendingSend, digest: string, deps: C
     confirmNewRecipient: true, confirmExternalForward: true, isForward: spec.action.kind === "forward" });
   if (guardError) throw new Error(guardError);
   if (spec.action.kind === "sendDraft") {
-    const live = await reviewDraft(provider, spec.action.draftId);
+    const live = await reviewDraft(provider, spec.action.draftId, isFudan(config));
+    live.from = senderName(config, live.from);
     const queued = {
       from: spec.from, to: spec.to, cc: spec.cc, bcc: spec.bcc, subject: spec.subject, body: spec.body,
-      html: !!spec.html, attachments: spec.attachments, ...(spec.quote ? {quote:spec.quote} : {}),
+      html: !!spec.html, attachments: spec.attachments, ...(spec.quote ? {quote:spec.quote} : {}), ...(spec.webQuote ? {webQuote:spec.webQuote} : {}),
     };
     if (!isDeepStrictEqual(live, {...queued,inReplyTo:spec.inReplyTo,references:spec.references})) {
       throw new Error("Draft fields changed since it was queued. Reopen the draft.");
@@ -204,9 +210,10 @@ export async function deliverReviewed(spec: PendingSend, digest: string, deps: C
       throw Error("Draft attachments changed. Review again.");
     attachments = remote.files;
   }
-  const composed = composeBody(spec.body,spec.quote,!!spec.html,attachments);
+  const composed = composeReviewed(spec.body,spec.quote,!!spec.html,attachments,spec.webQuote);
   const raw = buildRawMimeMessage({
-    from, to: spec.to, subject: spec.subject, ...composed, cc: spec.cc, bcc: spec.bcc,
+    from, to: spec.to, subject: spec.subject, ...composed,
+    alternativeText: spec.webQuote ? [spec.html ? htmlToVisibleText(spec.body).text : spec.body, spec.quote].join("\n\n") : undefined, cc: spec.cc, bcc: spec.bcc,
     inReplyTo: spec.inReplyTo, references: spec.references, attachments,
   });
   if (deps.privateRecipients) {
@@ -334,6 +341,33 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
   const print = deps.print ?? ((line: string) => process.stdout.write(line + "\n"));
   const [command, id, part] = argv;
   try {
+    if (command === "html-source") {
+      if (argv.length !== 3 || !part.endsWith(".txt")) { print(USAGE); return 2; }
+      let provider: MailProvider | undefined;
+      try {
+        const file = resolve(part);
+        const dir = dirname(file);
+        const st = statSync(dir);
+        if (realpathSync(dir) !== dir || st.uid !== process.getuid?.() || (st.mode & 0o077)) {
+          print("Choose a private, owner-only directory without symlinks.");
+          return 1;
+        }
+        const manager = new AccountManager();
+        const config = manager.getAccount(id);
+        if (config.provider !== "imap" || !config.accountId) throw Error();
+        const handle = (deps.readMessageHandle?.() ?? readFileSync(0, "utf8")).trim();
+        decodeImapId(handle, config.accountId, false);
+        provider = await (deps.getProvider ?? createProvider)(id, config, manager.getConfigDir());
+        const msg = await provider.readMessage(handle, { preferHtml: true });
+        if (!msg.bodyIsHtml) { print("No HTML part."); return 1; }
+        writeFileSync(file, msg.body, { mode: 0o600, flag: "wx", flush: true });
+        print("Saved untrusted HTML as text. Do not execute it or load external resources.");
+        return 0;
+      } catch {
+        print("HTML source unavailable. Check the binding, message handle and new file path.");
+        return 1;
+      } finally { provider?.close?.(); }
+    }
     if (command === "archive-check") {
       if (!/^[0-9a-f]{8}$/.test(id ?? "") || !(argv.length === 2 || (argv.length === 3 && part === "--candidate-stdin"))) {
         print("Usage: mailaster archive-check <id> [--candidate-stdin]");

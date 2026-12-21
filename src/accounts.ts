@@ -34,6 +34,8 @@ export interface ImapAccountConfig extends AccountGuards {
   provider: "imap";
   email: string;
   preset?: Preset;
+  /** Display name of the primary mailbox. Never used for SMTP routing. */
+  displayName?: string;
   accountId?: string;
   credentialRef?: string;
   retiredCredentialRefs?: string[];

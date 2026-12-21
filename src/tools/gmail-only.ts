@@ -1,6 +1,7 @@
+import { senderName, isFudan, splitWebDraft, composeReviewed } from "../fudan-web.js";
 import { splitReply, mergeBody } from "../conversation.js";
 import { Readable } from "node:stream";
-import { registerTool } from "./registry.js";
+import { lookupAccount, registerTool } from "./registry.js";
 import { stripFencing } from "../security/sanitize.js";
 import { gateOutgoing, isRefusal, queueOutgoing } from "./write.js";
 import { buildEmailBuffer, shouldUseMediaUpload, type GmailEncodeOptions, type GmailProvider } from "../providers/gmail.js";
@@ -303,8 +304,17 @@ registerTool(
     const provider = gate.provider;
     if (provider.updateDraft) {
       let body=stripFencing(args.body as string);
+      const config = lookupAccount(ctx, args.account as string);
+      let html = args.html as boolean | undefined;
       if (provider.type==="imap") {
-        const original=await provider.readMessage(args.draft_id as string);
+        const id = args.draft_id as string;
+        const original = isFudan(config) ? await provider.readMessage(id, { preferHtml:true }) : await provider.readMessage(id);
+        const native = isFudan(config) ? splitWebDraft(original) : undefined;
+        if (native) {
+          if (html) throw Error("Edit only the text above the quoted history.");
+          body = composeReviewed(body, native.quote, false, undefined, native.webQuote).body;
+          html = true;
+        }
         const quote=original.inReplyTo && !original.bodyIsHtml ? splitReply(original.body).quote : undefined;
         if (quote && !splitReply(body).quote) {
           if (args.html) throw Error("Keep a plain text reply draft in plain text to preserve its history.");
@@ -313,7 +323,7 @@ registerTool(
       }
       const id = await provider.updateDraft(args.draft_id as string, to,
         stripFencing(args.subject as string), body, {
-          from: args.from as string | undefined, cc, bcc, html: args.html as boolean | undefined,
+          from: senderName(config, args.from as string | undefined), cc, bcc, html,
           attachments: loadAttachments(args.attachments as string[] | undefined),
         });
       return { content: [{ type: "text", text: `Draft updated. Draft ID: ${id}` }] };

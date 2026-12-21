@@ -1,6 +1,6 @@
 {
   "name": "mailaster",
-  "version": "0.1.0-dev.9",
+  "version": "0.1.0-dev.12",
   "description": "在 Mac 上读取 QQ、复旦云邮箱和网易 163 邮件，整理附件，编写并核对草稿。",
   "author": { "name": "MailAster", "url": "https://github.com/lc13-JDI/MailAster" },
   "homepage": "https://github.com/lc13-JDI/MailAster",
@@ -9,7 +9,7 @@
   "interface": {
     "displayName": "MailAster",
     "shortDescription": "查信、回复、转发和逐人群发",
-    "longDescription": "连接在这台 Mac 上绑定的 QQ、复旦云邮箱或网易 163。先列出邮箱，再按主题或日期查信、保存附件，也可以回复或转发原信。支持聊天审阅卡片时，核对地址、修改正文后发送。群发默认逐人投递。",
+    "longDescription": "连接在这台 Mac 上绑定的 QQ、复旦云邮箱或网易 163。先列出邮箱，再按主题或日期查信、保存附件，也可以回复或转发原信。支持聊天审阅卡片时，核对地址、修改正文后发送。群发默认逐人投递。复旦云邮箱保留网页版引用样式和本机设置的中文发件名。",
     "developerName": "MailAster",
     "category": "Productivity",
     "capabilities": ["Read", "Write"],
