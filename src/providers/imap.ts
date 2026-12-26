@@ -290,7 +290,7 @@ export class ImapProvider implements MailProvider {
 
   constructor(
     private imap: ImapFlow,
-    private smtp: Transporter,
+    private smtp: Transporter | undefined,
     private email: string,
     private accountKey?: string,
     private selfAliases: string[] = [],
@@ -299,7 +299,7 @@ export class ImapProvider implements MailProvider {
 
   close(): void {
     this.imap.close();
-    this.smtp.close();
+    this.smtp?.close();
   }
 
   private mailboxValidity(): string {
@@ -558,6 +558,7 @@ export class ImapProvider implements MailProvider {
   }
 
   async sendMessage(to: string[], subject: string, body: string, options?: SendOptions & { inReplyTo?: string; references?: string }): Promise<string> {
+    if (!this.smtp) throw new Error("SMTP is disabled for this mailbox.");
     const result = await this.smtp.sendMail({
       from: imapSender(this.email, this.selfAliases, options?.from),
       to: stripCRLF(to.join(", ")),
@@ -916,6 +917,9 @@ export class ImapProvider implements MailProvider {
   }
 
   async markRead(messageId: string, read: boolean): Promise<void> {
+    if (this.preset === "fudan-mail" && read !== true) {
+      throw new Error("This mailbox only supports marking messages as read.");
+    }
     const { uid, lock } = await this.lockMessage(messageId);
     try {
       const validity = this.mailboxValidity();
@@ -1019,6 +1023,7 @@ export class ImapProvider implements MailProvider {
   }
 
   async submitPrepared(message: PreparedDelivery): Promise<SmtpResult> {
+    if (!this.smtp) throw new Error("SMTP is disabled for this mailbox.");
     imapSender(this.email, this.selfAliases, message.envelope.from);
     return sendPrepared(this.smtp, message);
   }

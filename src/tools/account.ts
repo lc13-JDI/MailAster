@@ -1,4 +1,6 @@
 import { registerTool } from "./registry.js";
+import { isIncomingOnly, presetChoices } from "../auth/presets.js";
+import { probeSucceeded } from "../auth/imap-connection.js";
 
 registerTool(
   {
@@ -10,7 +12,7 @@ registerTool(
     const accounts = ctx.accountManager.listAccounts();
     const entries = Object.entries(accounts);
     if (entries.length === 0) {
-      return { content: [{ type: "text", text: "No accounts configured. Run mailaster account add <alias> <qq|fudan|163> on your Mac." }] };
+      return { content: [{ type: "text", text: `No accounts configured. Run mailaster account add <alias> ${presetChoices} on your Mac.` }] };
     }
     const lines = entries.map(([alias, config]) => {
       const flags: string[] = [];
@@ -18,7 +20,8 @@ registerTool(
       if (config.draftsOnly) flags.push("drafts-only");
       if (config.allowedRecipients?.length) flags.push(`allowlist: ${config.allowedRecipients.join(", ")}`);
       if (config.dailySendLimit !== undefined) flags.push(`daily send limit: ${config.dailySendLimit}`);
-      if (!config.readOnly && !config.draftsOnly) flags.push("chat review required");
+      if (isIncomingOnly(config)) flags.push(config.readOnly ? "IMAP only" : "IMAP only: read, download attachments, mark as read");
+      else if (!config.readOnly && !config.draftsOnly) flags.push("chat review required");
       if (config.untrustedReadLock) flags.push(`untrusted-read lock: ${config.untrustedReadLock}`);
       if (config.trustedSenders?.length) flags.push(`trusted senders: ${config.trustedSenders.join(", ")}`);
       if (config.authservId) flags.push(`authserv-id: ${config.authservId}`);
@@ -29,7 +32,7 @@ registerTool(
 );
 
 registerTool({
-  name: "check_account", description: "Check IMAP login and SMTP authentication for one bound account. SMTP verification sends no message.",
+  name: "check_account", description: "Check IMAP login for one bound account. Check SMTP authentication only when enabled. No message is sent.",
   inputSchema: { type: "object", properties: { account: { type: "string" } }, required: ["account"] },
 }, async (args, ctx) => {
   const alias = args.account as string;
@@ -37,12 +40,12 @@ registerTool({
   if (config.provider !== "imap") throw new Error("This command requires an IMAP account.");
   const { checkBoundAccount } = await import("../account-cli.js");
   const status = await checkBoundAccount(config);
-  return { isError: status.imap !== "ok" || status.smtp !== "ok", content: [{ type: "text", text: JSON.stringify({ alias, ...status }) }] };
+  return { isError: !probeSucceeded(config, status), content: [{ type: "text", text: JSON.stringify({ alias, ...status }) }] };
 });
 
 // Older clients can discover the replacement command without submitting an account.
 for (const [name, command] of [
-  ["authenticate", "add <alias> <qq|fudan|163>"],
+  ["authenticate", `add <alias> ${presetChoices}`],
   ["reauth", "reauth <alias>"],
   ["remove_account", "remove <alias>"],
 ]) {

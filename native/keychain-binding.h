@@ -8,7 +8,7 @@ static inline BOOL validBinding(NSDictionary *binding) {
     NSString *email = binding[@"email"];
     return [identity isKindOfClass:NSString.class] && [[NSUUID alloc] initWithUUIDString:identity] &&
         [email isKindOfClass:NSString.class] && email.length &&
-        [@[@"qq", @"fudan", @"163"] containsObject:binding[@"preset"]];
+        [@[@"qq", @"fudan", @"fudan-mail", @"163"] containsObject:binding[@"preset"]];
 }
 
 static inline BOOL recordMatchesBinding(id record, NSDictionary *binding) {

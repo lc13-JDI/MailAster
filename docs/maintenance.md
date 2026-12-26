@@ -10,13 +10,13 @@
 (cd distribution && shasum -a 256 -c SHA256SUMS)
 ```
 
-`0.1.0-dev.12` 面向运行 macOS 26 或更新版本的 Apple 芯片 Mac。包的 SHA-256 为 `904cd2ee7dce93929aecfb4ca99984fb76373f238581a68aa70e787796e3c0d8`。用户安装后，CLI 位于 `~/Library/Application Support/MailAster/bin/mailaster`。手动配置其他客户端时，先把这个路径存入终端变量。
+`0.1.0-dev.13` 面向运行 macOS 26 或更新版本的 Apple 芯片 Mac。包的 SHA-256 为 `a1aa1ae57cf2203ca682af4f0a91b65201242c4e71b1fbe0f39853e986bceb17`。用户安装后，CLI 位于 `~/Library/Application Support/MailAster/bin/mailaster`。手动配置其他客户端时，先把这个路径存入终端变量。
 
 ```sh
 mailaster_bin="$HOME/Library/Application Support/MailAster/bin/mailaster"
 ```
 
-[公开包](../distribution/mailaster-0.1.0-dev.12.tgz) · [校验清单](../distribution/SHA256SUMS) · [源码与安装器](../install.command)
+[公开包](../distribution/mailaster-0.1.0-dev.13.tgz) · [校验清单](../distribution/SHA256SUMS) · [源码与安装器](../install.command)
 
 ## 从源码制作开发包
 
@@ -85,13 +85,20 @@ TMPDIR="$test_tmp" node scripts/verify-codex-plugin.mjs --codex "$desktop_codex"
 
 ## 账号与本机确认
 
-在自己的终端执行下列命令。三个别名可自选；同一服务商可以绑定多个账号。QQ 与 163 使用客户端授权码，复旦云邮箱使用客户端专用密码，地址须为 `@m.fudan.edu.cn`。在弹出的本机窗口填写，IMAP 与 SMTP 分别通过认证后保存到 macOS 钥匙串。SMTP 认证检查只登录。
+下面列出四种邮箱的绑定示例。只需执行对应的命令，别名可自选。QQ 与 163 使用客户端授权码，两种复旦邮箱使用各自的客户端专用密码。在弹出的本机窗口中填写，认证通过后保存到 macOS 钥匙串。
+
+| 预设 | 地址后缀 | 连接检查和权限 |
+| --- | --- | --- |
+| `fudan` | `@m.fudan.edu.cn` | 复旦大学云邮箱，检查 IMAP 和 SMTP，支持收信、草稿和审阅后发送 |
+| `fudan-mail` | `@fudan.edu.cn` | 复旦大学电子邮箱，仅检查 IMAP。支持列文件夹、检索、读取、下载附件和单封标为已读，SMTP 显示 `disabled`。不提供恢复未读、草稿、发信或其他邮箱变更 |
 
 ```sh
 "$mailaster_bin" account add qq-test qq
 "$mailaster_bin" account add campus-test fudan
+"$mailaster_bin" account add faculty-test fudan-mail
 "$mailaster_bin" account add netease-test 163
 "$mailaster_bin" account check campus-test
+"$mailaster_bin" account check faculty-test
 "$mailaster_bin" account reauth campus-test
 ```
 
@@ -99,7 +106,11 @@ TMPDIR="$test_tmp" node scripts/verify-codex-plugin.mjs --codex "$desktop_codex"
 
 从旧开发签名首次迁到固定启动器时，在自己的终端对原别名执行 `"$mailaster_bin" account authorize-upgrade 别名`。如 macOS 提示，选择「始终允许」，再用 `"$mailaster_bin" account authorize-upgrade 别名 --check-only` 静默确认。原邮箱授权码和投递回执都沿用。后台读信始终关闭钥匙串弹窗。以后更新经过同一发布者签署的邮件逻辑时，启动器的字节与钥匙串身份保持一致。若更换原生启动器、固定的 Node 运行时或本机发布者身份，需要重新认可新的程序身份。维护者的公钥、固定启动器和签名工具保存在 `~/.local/share/mailaster-publisher/`。
 
+dev.13 的原生启动器增加了第四种钥匙串绑定。发布机在原登记目录内分别保存 `mailaster-host-v2` 和 `host-v2.sha256`，保留上一代启动器及其摘要。由 dev.12 升级时可用管理菜单 **7** 对需要授权的别名执行上述操作。日常查信不会弹出授权窗口。
+
 ### 聊天审阅与投递
+
+以下操作仅适用于 QQ、网易 163 和复旦大学云邮箱。
 
 升级后在目标项目创建空白聊天。切换前创建的聊天可能仍保留旧工具列表。先检查是否有 `forward_email`、`delivery_status` 和 `stop_delivery`，并确认没有 `submit_internal`。若缺少新工具，核对项目的 `.codex/config.toml` 和插件实际加载版本，暂缓准备投递。已有的审阅请先查原编号，避免跨会话重复准备。
 

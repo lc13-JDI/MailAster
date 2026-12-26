@@ -38,7 +38,12 @@ it.skipIf(process.platform!=="darwin")("resumes from the exact original package 
     const archive=join(output,"mailaster-"+version+".tgz");
     execFileSync("/usr/bin/tar",["-czf",archive,"package"],{cwd:dir});
     writeFileSync(join(state,"public.pem"),pub,{mode:0o600});
-    const registered=join(state,"mailaster-host"), pin=join(state,"host.sha256");
+    // The original launcher rejects the fourth preset. Keep its registration
+    // intact for dev.12 installations, even during an interrupted upgrade.
+    const legacy=join(state,"mailaster-host"), legacyPin=join(state,"host.sha256");
+    writeFileSync(legacy,"original launcher");
+    writeFileSync(legacyPin,sha(readFileSync(legacy))+"\n");
+    const registered=join(state,"mailaster-host-v2"), pin=join(state,"host-v2.sha256");
     writeFileSync(registered,bin,{mode:0o700});
     const run=(action="sign")=>spawnSync(process.execPath,["--import",fakeOS,join(scripts,"build-local-release.mjs"),action],{encoding:"utf8"});
     const first=run();expect(first.status,first.stderr).toBe(0);
@@ -50,6 +55,8 @@ it.skipIf(process.platform!=="darwin")("resumes from the exact original package 
     const reuse=run("reuse");
     expect(reuse.status,reuse.stderr).toBe(0);
     expect(readFileSync(archive).equals(original)).toBe(true);
+    expect(readFileSync(legacy,"utf8")).toBe("original launcher");
+    expect(readFileSync(legacyPin,"utf8").trim()).toBe(sha(readFileSync(legacy)));
     // A new version with no prior signature must stop before creating or
     // invoking any signing tool, even when run in an interactive terminal.
     writeFileSync(join(dir,"package.json"),JSON.stringify({version:"0.0.1-dev.2"}));

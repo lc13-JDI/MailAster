@@ -1,6 +1,7 @@
 import type { Tool, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import type { MailProvider, ProviderCapabilities } from "../providers/interface.js";
 import type { AccountConfig, AccountManager } from "../accounts.js";
+import { isIncomingOnly } from "../auth/presets.js";
 import { ResponseFence } from "../security/sanitize.js";
 import { noteSenders } from "../security/taint.js";
 
@@ -176,6 +177,9 @@ export function readOnlyRefusal(alias: string): ToolResult {
   };
 }
 
+// A normal readOnly guard would also block attachment downloads and setting \\Seen.
+const incomingTools = new Set(["check_account", "list_labels", "search_emails", "read_email", "download_attachment", "mark_read"]);
+
 export async function handleToolCall(
   name: string,
   args: Record<string, unknown>,
@@ -199,7 +203,11 @@ export async function handleToolCall(
   if (!isAllowedByProfile(name, profile)) return profileRefusal(name, profile);
 
   const alias = typeof args.account === "string" ? args.account : undefined;
-  if (alias && tool.definition.annotations?.readOnlyHint !== true && lookupAccount(ctx, alias)?.readOnly) {
+  const config = alias ? lookupAccount(ctx, alias) : undefined;
+  if (isIncomingOnly(config) && (!incomingTools.has(name) || (name === "mark_read" && args.read !== undefined && args.read !== true))) {
+    return { isError: true, content: [{ type: "text", text: "This mailbox only supports checking the connection, reading mail, downloading attachments and marking messages as read." }] };
+  }
+  if (alias && tool.definition.annotations?.readOnlyHint !== true && config?.readOnly) {
     return readOnlyRefusal(alias);
   }
 

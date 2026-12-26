@@ -10,14 +10,17 @@ static NSDictionary *prompt(NSString *alias, NSString *preset, NSString *current
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     NSAlert *alert = [NSAlert new];
     alert.messageText = [NSString stringWithFormat:@"绑定 MailAster 邮箱 · %@", alias];
-    alert.informativeText = [NSString stringWithFormat:@"服务商 %@。输入邮箱地址和客户端专用密码或授权码，IMAP 与 SMTP 认证通过后保存到本机钥匙串。", preset];
+    BOOL campus = [preset isEqualToString:@"fudan-mail"];
+    alert.informativeText = campus
+        ? @"复旦大学电子邮箱（@fudan.edu.cn）。输入完整邮箱地址和客户端专用密码。仅验证 IMAP，成功后保存到本机钥匙串。支持查信、下载附件和标为已读。"
+        : [NSString stringWithFormat:@"服务商 %@。输入邮箱地址和客户端专用密码或授权码，IMAP 与 SMTP 认证通过后保存到本机钥匙串。", preset];
     NSView *fields = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 380, 66)];
     NSTextField *email = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 38, 380, 24)];
-    email.placeholderString = @"邮箱地址";
+    email.placeholderString = campus ? @"完整邮箱地址（@fudan.edu.cn）" : @"邮箱地址";
     email.stringValue = current ?: @"";
     email.editable = !current.length;
     NSSecureTextField *secret = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 4, 380, 24)];
-    secret.placeholderString = @"客户端专用密码或授权码";
+    secret.placeholderString = campus ? @"客户端专用密码" : @"客户端专用密码或授权码";
     [fields addSubview:email];
     [fields addSubview:secret];
     email.nextKeyView = secret;

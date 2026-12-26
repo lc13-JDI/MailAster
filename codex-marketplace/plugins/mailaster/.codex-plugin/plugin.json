@@ -1,7 +1,7 @@
 {
   "name": "mailaster",
-  "version": "0.1.0-dev.12",
-  "description": "在 Mac 上读取 QQ、复旦云邮箱和网易 163 邮件，整理附件，编写并核对草稿。",
+  "version": "0.1.0-dev.13",
+  "description": "在 Mac 上查收 QQ、网易 163、复旦大学云邮箱和复旦大学电子邮箱的邮件并下载附件。",
   "author": { "name": "MailAster", "url": "https://github.com/lc13-JDI/MailAster" },
   "homepage": "https://github.com/lc13-JDI/MailAster",
   "license": "MIT",
@@ -9,7 +9,7 @@
   "interface": {
     "displayName": "MailAster",
     "shortDescription": "查信、回复、转发和逐人群发",
-    "longDescription": "连接在这台 Mac 上绑定的 QQ、复旦云邮箱或网易 163。先列出邮箱，再按主题或日期查信、保存附件，也可以回复或转发原信。支持聊天审阅卡片时，核对地址、修改正文后发送。群发默认逐人投递。复旦云邮箱保留网页版引用样式和本机设置的中文发件名。",
+    "longDescription": "复旦大学电子邮箱（@fudan.edu.cn）支持检索和读取邮件、下载附件、按要求标为已读，暂不支持发信、草稿和恢复未读。QQ、网易 163 和复旦大学云邮箱（@m.fudan.edu.cn）还支持写草稿、回复、转发和逐人群发。请在聊天审阅卡片里核对后发送。",
     "developerName": "MailAster",
     "category": "Productivity",
     "capabilities": ["Read", "Write"],
@@ -20,7 +20,7 @@
     "defaultPrompt": [
       "用 MailAster 列出我已绑定的邮箱。",
       "查找最近 30 天的发票邮件，按收件月份保存附件。",
-      "给我的邮箱起草一封测试信，让我核对后再发送。"
+      "查找复旦大学电子邮箱里最近 7 天的未读邮件，保留未读状态。"
     ]
   }
 }
