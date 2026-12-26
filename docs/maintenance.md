@@ -79,6 +79,8 @@ TMPDIR="$test_tmp" node scripts/verify-codex-plugin.mjs --codex "$desktop_codex"
 
 ### 在独立目录验收三家邮箱
 
+脚本检查支持收发的三种预设 `qq`、`fudan` 和 `163`。仅收信的 `fudan-mail` 需按下方绑定示例单独检查。
+
 在仓库根目录运行 `bash scripts/setup-acceptance-macos.sh`，默认使用本机发布者刚制作的固定版本包。也可显式指定受支持的固定签名包路径；普通逐版本临时签名包通过 `npm run verify:install -- --offline` 做隔离开发测试。验收程序按版本安装；首次验收使用 `~/.mailaster-acceptance/accounts/` 保存账号。已有绑定的验收环境可运行 `bash scripts/setup-acceptance-macos.sh --existing-config /原账号目录 /固定安装包.tgz`，沿用三个别名、钥匙串引用和投递回执。脚本优先采用显式指定的目录，自动查找遇到多套历史绑定时会请你选定原目录。
 
 维护者要在独立 macOS 用户下验收，可以把脚本和对应的本地 `.tgz` 复制到同一目录，再从该目录运行 `bash setup-acceptance-macos.sh ./包文件名.tgz`。账号使用当前登录用户的钥匙串，须在该用户会话中核验。
@@ -89,6 +91,8 @@ TMPDIR="$test_tmp" node scripts/verify-codex-plugin.mjs --codex "$desktop_codex"
 
 | 预设 | 地址后缀 | 连接检查和权限 |
 | --- | --- | --- |
+| `qq` | `@qq.com` | QQ 个人邮箱，检查 IMAP 和 SMTP，支持收信、草稿和审阅后发送 |
+| `163` | `@163.com` | 网易 163 邮箱，检查 IMAP 和 SMTP，支持收信、草稿和审阅后发送 |
 | `fudan` | `@m.fudan.edu.cn` | 复旦大学云邮箱，检查 IMAP 和 SMTP，支持收信、草稿和审阅后发送 |
 | `fudan-mail` | `@fudan.edu.cn` | 复旦大学电子邮箱，仅检查 IMAP。支持列文件夹、检索、读取、下载附件和单封标为已读，SMTP 显示 `disabled`。不提供恢复未读、草稿、发信或其他邮箱变更 |
 
@@ -136,7 +140,7 @@ dev.13 的原生启动器增加了第四种钥匙串绑定。发布机在原登�
 
 `status 编号` 分别显示 SMTP 结果、已发送归档和草稿清理状态。单次群发中的每份邮件都有自己的请求编号。若 SMTP 已接受且归档显示 pending，等服务商完成存档后，逐封使用对应编号执行 `archive-check` 和 `repair 编号 verify-archive`。核对时使用原插件的账号目录。不要为消除待核对提示重新发信。出现部分拒收时核对实际收件人。回执未知时，从收件端查找对应邮件。
 
-从 dev.7 起，`mailaster archive-check 请求编号` 可只读检查当前绑定的已发送夹，显示原始邮件头的匹配数、扫描进度和结果。要核对某一份副本，可将该邮件的 MailAster 标识从标准输入交给 `mailaster archive-check 请求编号 --candidate-stdin`。输出会分别说明完整邮件头、服务器按字段返回的邮件头和 IMAP 信封是否与原件相符。需要更新原回执时，再运行 `mailaster repair 请求编号 verify-archive`。
+`mailaster archive-check 请求编号` 可只读检查当前绑定的已发送夹，显示原始邮件头的匹配数、扫描进度和结果。要核对某一份副本，可将该邮件的 MailAster 标识从标准输入交给 `mailaster archive-check 请求编号 --candidate-stdin`。输出会分别说明完整邮件头、服务器按字段返回的邮件头和 IMAP 信封是否与原件相符。需要更新原回执时，再运行 `mailaster repair 请求编号 verify-archive`。
 
 QQ、复旦和网易 163 预设默认由服务器保存「已发送」副本，MailAster 在投递后查询该副本。其他 IMAP 账号默认查重后追加副本。本机账号元数据的 `sentArchive` 可设为 `"server"` 或 `"append"`，该选择在新投递回执建立时固定。`repair 编号` 沿用该回执的归档方式，并处理待清理的草稿。核实副本缺失后，可用 `repair 编号 archive` 单独补归档，或用 `repair 编号 cleanup` 单独清理草稿。
 
@@ -146,7 +150,7 @@ QQ 有时会改写邮件的 Message-ID。为核对副本，MailAster 在新发�
 
 ## 核对邮件日期和整理附件
 
-普通读信和下载附件保留邮件的原有已读状态。搜索和读信结果显示 `Read status`，其中 `unread` 表示未读，`read` 表示已读，`unknown` 表示未取得该标志。要改一封信，可告诉 Codex「把这封标为已读」或「把这封恢复未读」。`mark_read` 只更新这封信，并从服务器读回标志后才报告成功。各邮箱实测见[首版验收记录](../PLAN.md)。
+普通读信和下载附件保留邮件原有状态。搜索和读信结果的 `Read status` 显示 `unread`（未读）、`read`（已读）或 `unknown`（未取得标志）。四种邮箱都可以按要求把指定邮件标为已读。只有 QQ、网易 163 和复旦大学云邮箱支持恢复未读。`mark_read` 只更新指定邮件，并从服务器读回标志后才报告成功。详见[各邮箱验收记录](../PLAN.md)。
 
 查一封邮件时，可以同时核对发件人在信头填写的时间和 IMAP 记录的邮箱存入时间。按月份检索和保存附件时使用后者，并说明时区。
 
