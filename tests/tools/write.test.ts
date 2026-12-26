@@ -55,6 +55,17 @@ describe("write tools", () => {
 
   const sent = (p: MailProvider) => vi.mocked(p.sendMessage).mock.calls.length + vi.mocked(p.replyToMessage).mock.calls.length + vi.mocked(p.forwardMessage).mock.calls.length;
 
+  it("stops a private batch with an embedded message before downloading the hidden envelope", async () => {
+    vi.mocked(mockProvider.readMessage).mockResolvedValue({...ORIGINAL, attachments:[
+      {id:"2",mimeType:"message/rfc822",filename:"attachment-2",size:60}
+    ]});
+    const result=await handleToolCall("forward_email",{account:"personal",message_id:ORIGINAL.id,
+      to:["a@example.com","b@example.com"]},ctx);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("private routing headers");
+    expect(listPending()).toHaveLength(0);
+  });
+
   it("send_email queues the final addressed message", async () => {
     const result = await handleToolCall("send_email", { account: "personal", to: ["test@example.net"], subject: "Hi", body: "Hello" }, ctx);
     expect(result.content[0].text).toContain("Queued for approval");
@@ -73,6 +84,49 @@ describe("write tools", () => {
     expect(listPending()[0]).toMatchObject({ to: [ORIGINAL.from], subject: "Re: Hello", body: "Thanks" });
   });
 
+  it("reviews the bound Chinese sender and Fudan HTML history while leaving the introduction editable", async () => {
+    config = { provider: "imap", preset: "fudan", email: "me@example.com", displayName: "林小雨" } as AccountConfig;
+    vi.mocked(mockProvider.readMessage).mockResolvedValue({
+      ...ORIGINAL, to: ["me@example.com"], cc: [], date: "2025-07-02T05:12:00Z",
+      bodyIsHtml: true, body: "<div>第一行</div><div><br></div><div>末行</div>",
+    });
+    await handleToolCall("reply_email", { account: "personal", message_id: ORIGINAL.id, body: "新回复" }, ctx);
+    expect(mockProvider.readMessage).toHaveBeenCalledWith(ORIGINAL.id, { preferHtml: true });
+    const item = listPending()[0];
+    expect(item.from).toBe("林小雨 <me@example.com>");
+    expect(item.body).toBe("新回复");
+    expect(item.quote).toContain("Original");
+    expect(item.quote).toContain("01:12 PM");
+    expect(item.quote).toContain("To:");
+    expect(item.quote).not.toMatch(/^> /m);
+    expect(sent(mockProvider)).toBe(0);
+  });
+
+  it("reuses only a matching Sent introduction and custom subject without quoting the sent copy", async () => {
+    const { composeReviewed, fudanQuote } = await import("../../src/fudan-web.js");
+    config = { provider: "imap", preset: "fudan", email: "me@example.com", displayName: "林小雨" } as AccountConfig;
+    if (config.provider !== "imap") throw Error();
+    const source = { ...ORIGINAL, from: "陈小明 <12345@example.net>", replyTo: "陈小明 <12345@example.net>",
+      to: [config.email], cc: [], subject: "", rfcMessageId: "<msg@example.org>" };
+    const { quote, webQuote } = fudanQuote(source, "reply", config);
+    const copy = { ...source, ...composeReviewed("之前的开头", quote, false, [], webQuote),
+      bodyIsHtml: true, from: config.email, fromAddresses: [config.email], to: ["12345 <12345@example.net>"],
+      subject: "Re:补充说明", inReplyTo: source.rfcMessageId };
+    vi.mocked(mockProvider.readMessage).mockResolvedValue(source);
+    mockProvider.readSentMessage = vi.fn().mockResolvedValue(copy);
+    mockProvider.getReplyHeaders = vi.fn().mockResolvedValue({ inReplyTo: source.rfcMessageId, references: source.rfcMessageId });
+    const args = { account: "personal", message_id: source.id, body: "", reuse_reply_id: "sent-id" };
+    for (const change of [{ reply_all: true }, { cc: ["extra@example.org"] }, { body: "覆盖" }]) {
+      expect((await handleToolCall("reply_email", { ...args, ...change }, ctx)).isError).toBe(true);
+    }
+    expect(listPending()).toHaveLength(0);
+    expect((await handleToolCall("reply_email", args, ctx)).isError).toBeFalsy();
+    expect(mockProvider.readSentMessage).toHaveBeenCalledWith("sent-id");
+    expect(listPending()[0]).toMatchObject({ subject: copy.subject, body: "之前的开头", to: [source.replyTo],
+      inReplyTo: source.rfcMessageId, webQuote, quote });
+    expect(sent(mockProvider)).toBe(0);
+  });
+
   it("saves an editable reply to the original Reply-To without queueing it", async () => {
     const replyTo = "reply@example.com";
     vi.mocked(mockProvider.readMessage).mockResolvedValue({ ...ORIGINAL, replyTo });
@@ -80,7 +134,7 @@ describe("write tools", () => {
       account: "personal", message_id: ORIGINAL.id, body: "First draft", save_as_draft: true,
     }, ctx);
     expect(result.content[0].text).toContain("Draft ID: draft-1");
-    expect(mockProvider.createDraft).toHaveBeenCalledWith([replyTo], "Re: Hello", "First draft",
+    expect(mockProvider.createDraft).toHaveBeenCalledWith([replyTo], "Re: Hello", expect.stringMatching(/^First draft[\s\S]+> original body/),
       expect.objectContaining({ inReplyTo: ORIGINAL.id }));
     expect(listPending()).toHaveLength(0);
     expect(sent(mockProvider)).toBe(0);
@@ -98,13 +152,13 @@ describe("write tools", () => {
     expect(listPending()[0].to).toEqual([first, second]);
     const draft = await handleToolCall("reply_email", { ...args, save_as_draft: true, reply_all: true }, ctx);
     expect(draft.isError).toBeFalsy();
-    expect(mockProvider.createDraft).toHaveBeenCalledWith([first, second, "peer@example.com"], "Re: Hello", "Thanks",
+    expect(mockProvider.createDraft).toHaveBeenCalledWith([first, second, "peer@example.com"], "Re: Hello", expect.stringMatching(/^Thanks[\s\S]+> original body/),
       expect.objectContaining({ cc: ["team@example.com"] }));
   });
 
   it("includes the forwarded original in the review", async () => {
     await handleToolCall("forward_email", { account: "personal", message_id: "msg-1", to: ["other@example.com"] }, ctx);
-    expect(listPending()[0].body).toContain("original body");
+    expect(listPending()[0].quote).toContain("original body");
   });
 
   it("create_draft creates and returns draft ID", async () => {

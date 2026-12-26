@@ -1,4 +1,4 @@
-// Standalone macOS acceptance. Only --run may prepare or submit; --verify never sends.
+// Historical evidence reader. Only isolated fixtures can exercise write stages.
 import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -134,7 +134,7 @@ export async function verifyQqArchive({ configDir, call, verifyArchive, inspectA
     if (creator) {
       const result = await call('send_email',{account:sender.alias,to:[peer.email],subject,body,confirm_new_recipient:true});
       const id = /Pending id: ([0-9a-f]{8})\b/.exec(result)?.[1];
-      requireMatch(id && result.includes('submit_internal'), 'request-not-authorized-for-internal-submission');
+      requireMatch(id && result.includes('nothing was sent'), 'request-not-authorized-for-internal-submission');
       note.id = id;
     } else {
       // A previous process may have lost the queue acknowledgement. Locate its exact frozen request. Never prepare another.
@@ -154,7 +154,7 @@ export async function verifyQqArchive({ configDir, call, verifyArchive, inspectA
     const frozen = read(join(pendingDir,note.id+'.json'));
     requireMatch(frozen.id === note.id && matches(frozen), 'frozen-request-changed');
     if (!run) return report;
-    try { await call('submit_internal',{account:sender.alias,pending_id:note.id}); }
+    try { await call('fixture_review',{account:sender.alias,pending_id:note.id}); }
     catch (err) { if (!existsSync(status)) throw err; }
   }
   let state = read(status);
@@ -236,7 +236,7 @@ export async function verifyQqArchive({ configDir, call, verifyArchive, inspectA
 
 function main() {
   const [mode,route='qq',...other] = process.argv.slice(2);
-  requireMatch(['--run','--verify'].includes(mode) && ['qq','fudan'].includes(route) && !other.length, 'invalid-arguments');
+  requireMatch(mode==='--verify' && ['qq','fudan'].includes(route) && !other.length, 'invalid-arguments');
   const suite = join(homedir(),'.mailaster-acceptance',version);
   const command = realpathSync(process.env.MAILASTER_BIN || join(suite,'install/bin/mailaster'));
   const configDir = process.env.MAILASTER_CONFIG_DIR || join(suite,'accounts');

@@ -27,6 +27,10 @@ export interface EmailSummary {
 }
 
 export interface EmailMessage extends EmailSummary {
+  /** A draft may have been opened via search rather than a draft-specific handle. */
+  isDraft?: boolean;
+  /** Observed MIME parts and header presence only. Does not infer the distribution method. */
+  structure?: {plain:boolean; html:boolean; embedded:number; inlineImages:number; listId:boolean; resent:boolean};
   /** IMAP INTERNALDATE, expressed in UTC. */
   receivedAt?: string;
   fromAddresses?: string[];
@@ -35,7 +39,7 @@ export interface EmailMessage extends EmailSummary {
   inReplyTo?: string;
   references?: string;
   body: string;
-  /** True when `body` is the HTML part (no text/plain part was available). */
+  /** True when `body` is the HTML part. Forwarding may explicitly prefer it for inline image positions. */
   bodyIsHtml?: boolean;
   cc: string[];
   bcc: string[];
@@ -52,6 +56,7 @@ export interface EmailThread {
 }
 
 export interface AttachmentInfo {
+  cid?: string;
   id: string;
   filename: string;
   mimeType: string;
@@ -81,6 +86,7 @@ export interface ExportedMessage {
 
 /** Resolved outbound attachment, ready to hand to a provider. */
 export interface Attachment {
+  cid?: string;
   filename: string;
   mimeType: string;
   data: Buffer;
@@ -150,7 +156,8 @@ export interface MailProvider {
   searchPage?(filters: SearchFilters): Promise<SearchPage>;
   searchMessages(query: string, maxResults?: number, folder?: string): Promise<EmailSummary[]>;
   findMessageIds(query: string, folder?: string, maxResults?: number): Promise<string[]>;
-  readMessage(messageId: string): Promise<EmailMessage>;
+  readMessage(messageId: string, options?: { preferHtml?: boolean }): Promise<EmailMessage>;
+  readSentMessage?(messageId: string): Promise<EmailMessage>;
   readThread(threadId: string): Promise<EmailThread>;
   sendMessage(to: string[], subject: string, body: string, options?: SendOptions): Promise<string>;
   replyToMessage(messageId: string, body: string, options?: ReplyOptions): Promise<string>;

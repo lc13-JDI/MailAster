@@ -1,3 +1,5 @@
+import { configureInternalSending } from "../legacy-policy.js";
+import { AccountManager } from "../../src/accounts.js";
 import { expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -17,10 +19,10 @@ it("delivers the edited reply to its original peer once and resumes the same pro
       Object.assign(settings.accounts[alias], { accountId: randomUUID(), credentialRef: randomUUID(), preset, sentArchive: "server" });
     }
     writeFileSync(accountFile, JSON.stringify(settings));
-    execFileSync(process.execPath, ["dist/server.js", "internal-sending", "enable", "sender", "receiver", "copy"], { env: fixture.env });
+    configureInternalSending(new AccountManager(configDir),["sender","receiver","copy"]);
 
     const subject = "MailAster loopback reply acceptance";
-    const client = await fixture.client();
+    const client = await fixture.archiveClient();
     let parentId: string;
     try {
       const pending = await client.callTool({ name: "send_email", arguments: {
@@ -29,11 +31,11 @@ it("delivers the edited reply to its original peer once and resumes the same pro
       } });
       expect(pending.isError).not.toBe(true);
       const text = (pending.content as {text: string}[])[0].text;
-      expect(text).toContain("submit_internal");
+      expect(text).not.toContain("fixture_review");
       const id = /Pending id: ([a-f0-9]{8})/.exec(text);
       expect(id).toBeTruthy();
       parentId = id![1];
-      const sent = await client.callTool({ name: "submit_internal", arguments: { account: "receiver", pending_id: parentId } });
+      const sent = await client.callTool({ name: "fixture_review", arguments: { account: "receiver", pending_id: parentId } });
       expect(sent.isError).not.toBe(true);
     } finally { await client.close(); }
 
@@ -51,7 +53,7 @@ it("delivers the edited reply to its original peer once and resumes the same pro
     let encodedParentHeaders = 0;
     let editedRoot: unknown;
     const connect = async () => {
-      const session = await fixture.client();
+      const session = await fixture.archiveClient();
       const call = session.callTool.bind(session);
       vi.spyOn(session, "callTool").mockImplementation(async (...args) => {
         calls.push(args[0].name);
@@ -91,7 +93,7 @@ it("delivers the edited reply to its original peer once and resumes the same pro
     };
     const journalPath = join(fixture.directory, "reply-proof.json");
     const options = { connect, configDir, sender: "sender", peer: "receiver", marker: "LOOPBACK-EDIT", parentId, journalPath, waitMs: 2000 };
-    const writes = () => calls.filter(name => ["reply_email", "update_draft", "send_draft", "submit_internal", "send_email", "create_draft"].includes(name));
+    const writes = () => calls.filter(name => ["reply_email", "update_draft", "send_draft", "fixture_review", "send_email", "create_draft"].includes(name));
     const interrupted = await verifyEditedReply(options);
     expect(interrupted).toMatchObject({ passed: false, stage: "read-initial-draft" });
     expect(writes()).toEqual(["reply_email"]);
@@ -105,7 +107,7 @@ it("delivers the edited reply to its original peer once and resumes the same pro
     expect(editedRoot).toBe(savedRoot.first);
     expect(omittedParentHeaders).toBeGreaterThanOrEqual(2);
     expect(encodedParentHeaders).toBeGreaterThanOrEqual(1);
-    expect(writes()).toEqual(["reply_email", "update_draft", "send_draft", "submit_internal"]);
+    expect(writes()).toEqual(["reply_email", "update_draft", "send_draft", "fixture_review"]);
     expect(statSync(journalPath).mode & 0o777).toBe(0o600);
 
     const submitted = receipt(first.pendingId);
@@ -122,7 +124,20 @@ it("delivers the edited reply to its original peer once and resumes the same pro
       "message = BytesParser(policy=email.policy.default).parsebytes(sys.stdin.buffer.read())",
       "sys.stdout.write(message.get_body(preferencelist=('plain',)).get_content())",
     ].join("\n")], { input: submittedWire, encoding: "utf8" });
-    expect(finalBody.trimEnd()).toBe(bodies[1].trimEnd());
+    expect(finalBody).toContain(bodies[1].trimEnd());
+    expect(finalBody).toContain("Original ------------------");
+    expect(finalBody).toContain("\nSynthetic acceptance, please reply.");
+    expect(finalBody).not.toContain("> Synthetic");
+    const html = execFileSync("python3", ["-c", [
+      "import sys, email.policy",
+      "from email.parser import BytesParser",
+      "message = BytesParser(policy=email.policy.default).parsebytes(sys.stdin.buffer.read())",
+      "sys.stdout.write(message.get_body(preferencelist=('html',)).get_content())",
+    ].join("\n")], { input: submittedWire, encoding: "utf8" });
+    expect(html).toContain(bodies[1].trimEnd());
+    expect(html).toContain("background:#efefef;padding:8px;");
+    expect(html).toContain("<div>Synthetic acceptance, please reply.</div>");
+    expect(html.match(/<includetail>/g)).toHaveLength(1);
     const delivered = await fixture.control({});
     expect(delivered.deliveries).toEqual([["sender@example.com"], ["receiver@example.com"]]);
     expect(delivered.received).toHaveLength(1);

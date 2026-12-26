@@ -17,7 +17,9 @@ it.skipIf(process.platform!=="darwin")("resumes from the exact original package 
     writeFileSync(join(dir,"package.json"),JSON.stringify({version}));
     for (const n of ["build-local-release.mjs","publisher-worker.mjs","sign-native.mjs"]) copyFileSync(resolve("scripts",n),join(scripts,n));
     const worker=Buffer.from("console.log('synthetic worker');");
-    writeFileSync(join(scripts,"pack-local.mjs"),`import fs from 'node:fs';if(process.argv[2]!=='--prepare-worker')throw Error('expected reuse of original package');fs.writeFileSync(process.argv[3],Buffer.from('${worker.toString("base64")}','base64'));`);
+    const pack=join(scripts,"pack-local.mjs");
+    const prepare=(data:Buffer)=>writeFileSync(pack,`import fs from 'node:fs';if(process.argv[2]!=='--prepare-worker')throw Error('expected reuse of original package');fs.writeFileSync(process.argv[3],Buffer.from('${data.toString("base64")}','base64'));`);
+    prepare(worker);
     // Override only the Node test process's homedir() result. The test uses no
     // real launcher, publisher, OS credentials or home directory.
     const fakeOS=join(dir,"test-os.mjs");
@@ -38,12 +40,28 @@ it.skipIf(process.platform!=="darwin")("resumes from the exact original package 
     writeFileSync(join(state,"public.pem"),pub,{mode:0o600});
     const registered=join(state,"mailaster-host"), pin=join(state,"host.sha256");
     writeFileSync(registered,bin,{mode:0o700});
-    const run=()=>spawnSync(process.execPath,["--import",fakeOS,join(scripts,"build-local-release.mjs"),"sign"],{encoding:"utf8"});
+    const run=(action="sign")=>spawnSync(process.execPath,["--import",fakeOS,join(scripts,"build-local-release.mjs"),action],{encoding:"utf8"});
     const first=run();expect(first.status,first.stderr).toBe(0);
     expect(readFileSync(pin,"utf8").trim()).toBe(hash);
     rmSync(registered);const second=run();expect(second.status,second.stderr).toBe(0);
     expect(readFileSync(registered).equals(bin)).toBe(true);
     expect(existsSync(join(state,"publisher"))).toBe(false);
+    const original=readFileSync(archive);
+    const reuse=run("reuse");
+    expect(reuse.status,reuse.stderr).toBe(0);
+    expect(readFileSync(archive).equals(original)).toBe(true);
+    // A new version with no prior signature must stop before creating or
+    // invoking any signing tool, even when run in an interactive terminal.
+    writeFileSync(join(dir,"package.json"),JSON.stringify({version:"0.0.1-dev.2"}));
+    prepare(Buffer.from("new worker"));
+    const missing=run("reuse");
+    expect(missing.status).toBe(2);
+    expect(missing.stderr).toContain(sha(Buffer.from("new worker")));
+    expect(existsSync(join(state,"publisher"))).toBe(false);
+    expect(existsSync(join(output,"mailaster-0.0.1-dev.2.tgz"))).toBe(false);
+    writeFileSync(join(dir,"package.json"),JSON.stringify({version}));
+    expect(run("reuse").stderr).toContain("different worker");
+    prepare(worker);
     writeFileSync(pin,"0".repeat(64)+"\n");
     expect(run().status).toBe(1);expect(readFileSync(pin,"utf8").trim()).toBe("0".repeat(64));
   } finally {rmSync(dir,{recursive:true,force:true});}

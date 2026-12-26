@@ -20,6 +20,7 @@ export interface Submission extends Omit<SmtpResult, "status"> {
   archive: "pending" | "done" | "not-applicable";
   cleanup: "pending" | "done" | "not-applicable";
   archiveMode: "server" | "append";
+  rejectedPositions?: number[];
 }
 
 function receiptDir(id: string) {

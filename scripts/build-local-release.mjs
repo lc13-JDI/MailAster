@@ -9,8 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { buildPolicy, verifyPublisherHost } from './publisher-worker.mjs';
 
 const [action, ...rest] = process.argv.slice(2);
-assert(process.platform === 'darwin' && ['enroll','sign'].includes(action) && !rest.length,
-  'Usage on macOS: node scripts/build-local-release.mjs enroll|sign');
+assert(process.platform === 'darwin' && ['enroll','sign','reuse'].includes(action) && !rest.length,
+  'Usage on macOS: node scripts/build-local-release.mjs enroll|sign|reuse');
 process.umask(0o077);
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const version = JSON.parse(readFileSync(join(root,'package.json'))).version;
@@ -47,18 +47,25 @@ privateDir(state);
 mkdirSync(output,{recursive:true});
 const scratch = mkdtempSync(join(output,'临时文件_发布签名_'));
 const prepared = join(scratch,'worker.cjs');
-try {
+function buildRelease() {
   run(process.execPath,pack('--prepare-worker',prepared));
   const worker = readFileSync(prepared);
   const hash = sha(worker);
   const files = join(state,hash);
-  privateDir(files);
   const pem = join(files,'public.pem');
   const signature = join(files,'worker.der');
   const masterPublic = join(state,'public.pem');
   const filename = 'mailaster-'+version+'.tgz';
   const published = join(output,filename);
   const saved = existsSync(published) ? readFileSync(published) : undefined;
+  // Automation can only reuse signatures under the registered publisher.
+  // Stop before invoking the issuer, even when a terminal is available.
+  if (action === 'reuse' && (!existsSync(masterPublic) || (!saved && !existsSync(signature)))) {
+    console.error('没有可复用的发布签名。请先完成离线测试，再由发布者核对 SHA-256 并签名一次。\n'+hash);
+    process.exitCode = 2;
+    return;
+  }
+  privateDir(files);
   const member = (archive,name) => execFileSync('/usr/bin/tar',['-xzOf','-','package/'+name],{input:archive,maxBuffer:64*1024*1024});
   if (saved) {
     assert(member(saved,'dist/mailaster-worker.cjs').equals(worker),'This version already contains a different worker. Increase the version before signing.');
@@ -70,6 +77,7 @@ try {
   }
 
   if (!existsSync(signature) || (!existsSync(pem) && !existsSync(masterPublic))) {
+    assert(action !== 'reuse','A saved publisher signature is required.');
     if (!existsSync(issuer) || !existsSync(issuerPin)) {
       assert(existsSync(issuer) || action==='enroll' || existsSync(issuerPin),'The registered local publisher is required.');
       const tempIssuer = join(scratch,'publisher');
@@ -138,6 +146,9 @@ try {
   pinFile(host,binary,0o700);
   pinFile(published,bytes);
   console.log('Local package: '+published+'\nSHA-256: '+sha(bytes));
+}
+try {
+  buildRelease();
 } finally {
   rmSync(scratch,{recursive:true,force:true});
 }

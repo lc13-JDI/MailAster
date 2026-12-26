@@ -4,19 +4,19 @@
 
 ## 公开测试包
 
-`install.command` 从 `distribution/` 安装随仓库分发的固定程序包，并将 Codex 插件来源复制到用户的安装目录。dev.8 包内的 README 记录早期开发安装方式，当前安装步骤见[仓库首页](../README.md)。安装器优先复用签名、摘要符合要求且附有许可证的官方 Node.js，否则下载并校验指定版本。要检查随仓库提供的包，运行下方命令。
+`install.command` 从 `distribution/` 安装随仓库分发的固定程序包，并将 Codex 插件来源复制到用户的安装目录。包内的 README 记录构建时的候选版状态，当前安装步骤见[仓库首页](../README.md)。安装器优先复用签名、摘要符合要求且附有许可证的官方 Node.js，否则下载并校验指定版本。要检查随仓库提供的包，运行下方命令。
 
 ```sh
 (cd distribution && shasum -a 256 -c SHA256SUMS)
 ```
 
-`0.1.0-dev.8` 面向运行 macOS 26 或更新版本的 Apple 芯片 Mac。包的 SHA-256 为 `2cfbf88aaaf21c1777d249f0397324378b3d2fc486e9f8caa97ea6c585a45847`。用户安装后，CLI 位于 `~/Library/Application Support/MailAster/bin/mailaster`。手动配置其他客户端时，先把这个路径存入终端变量。
+`0.1.0-dev.12` 面向运行 macOS 26 或更新版本的 Apple 芯片 Mac。包的 SHA-256 为 `904cd2ee7dce93929aecfb4ca99984fb76373f238581a68aa70e787796e3c0d8`。用户安装后，CLI 位于 `~/Library/Application Support/MailAster/bin/mailaster`。手动配置其他客户端时，先把这个路径存入终端变量。
 
 ```sh
 mailaster_bin="$HOME/Library/Application Support/MailAster/bin/mailaster"
 ```
 
-[公开包](../distribution/mailaster-0.1.0-dev.8.tgz) · [校验清单](../distribution/SHA256SUMS) · [源码与安装器](../install.command)
+[公开包](../distribution/mailaster-0.1.0-dev.12.tgz) · [校验清单](../distribution/SHA256SUMS) · [源码与安装器](../install.command)
 
 ## 从源码制作开发包
 
@@ -30,7 +30,13 @@ npm run pack:local
 npm run verify:install -- --offline
 ```
 
-`npm run pack:local` 的开发包位于 `artifacts/`，重建后启动器的签名身份可能变化。发布者首次运行 `enroll` 时，会在本机钥匙串中生成不可导出的签名密钥。后续更新用 `sign` 签署新的 worker。原生启动器保留相同字节，用内置公钥验证 worker，因此常规更新可以沿用已有钥匙串授权。签署时在终端核对构建摘要，并通过系统验证。如果首次登记中断但钥匙串已创建密钥，用 `sign` 接续。已有包的版本与 worker 均相同时，脚本会核验并复用原包。
+`npm run pack:local` 的开发包位于 `artifacts/`，重建后启动器的签名身份可能变化。先用合成邮件、隔离邮箱和模拟卡片验证各次修改。排版调整可在本机离线对照已有 HTML 和生成的邮件头。把需要真实绑定的改动合在一次候选发布中。
+
+### 复用已有签名
+
+在发布者的 Mac 上先运行 `node scripts/build-local-release.mjs reuse`。该命令重新构建邮件程序（worker），只接受已登记发布者对相同程序的有效签名，不调用签名工具。成功时输出可安装的包及其摘要。程序没有可用签名时返回退出码 2，并打印待核对的摘要。同版本已有不同程序或签名损坏时检查错误并停止，不能覆盖原包。自动流程不要在失败时转调 `sign`。
+
+发布者首次运行 `enroll` 时，会在本机钥匙串中生成不可导出的签名密钥。后续只在新 worker 定稿后，由发布者在自己的前台终端执行一次 `sign`，核对摘要并通过系统验证。若首次登记中断但钥匙串已创建密钥，用 `sign` 接续。固定启动器用内置公钥验证 worker，常规升级沿用已有钥匙串授权。验收通过后用同一份包更新日常插件。重装、日常收发邮件都无需发布签名。
 
 ```sh
 node scripts/build-local-release.mjs enroll    # 首次制作
@@ -52,7 +58,7 @@ codex mcp add mailaster --env "MAILASTER_NODE=$(command -v node)" --env "MAILAST
 
 重开 Codex 聊天，用「列出 MailAster 已绑定的账号」验证连接。手动安装的原生 CLI 默认从 PATH 查找 Node。图形客户端找不到正确版本时，可在其环境设置中用 `MAILASTER_NODE` 指定该官方 Node 的绝对路径。公开安装器的 `bin/mailaster` 会自动选用安装目录中的 Node，图形客户端也可直接调用。[Codex 的 stdio 配置](https://developers.openai.com/codex/mcp/)
 
-如需手动验证隔离邮箱的独立确认窗口，在自己的终端运行 `node tests/integration/manual-approval.mjs`，第一次取消，第二次核对并批准。脚本会检查收件与附件，并清理隔离邮箱。已登录的 Codex CLI 还可运行 `node tests/integration/codex-submission-versions.mjs` 测试多次提交材料与修订，或运行 `node tests/integration/codex-invoices.mjs` 测试按月整理附件。
+先运行 `npm run build` 生成共享的审阅界面，再将 `node scripts/chat-probe.mjs` 注册为临时 stdio 服务。它只提供模拟卡片和表单，不连接邮箱。每次变更桌面宿主后，在新聊天中分两轮验证，每轮只调用一次 `preview_card`。同一轮的多次调用可能只显示一张卡片。第一轮点击取消并核对零投递。第二轮展开名单和原文，核对第 36 人和「原文结束」，把「周五」改为「周四」再模拟提交。私有回传应显示修改正确、4 行、含空行、零投递。若卡片无法显示，用 `preview_form` 的默认模式和 `extended: true` 比较表单效果。另行核实无交互调用不能提交。回环协议测试使用构建后的 `npm test`。历史投递脚本仅用于隔离测试与只读核查。
 
 ### 验证公开安装器和 Codex 插件
 
@@ -68,6 +74,8 @@ TMPDIR="$test_tmp" node scripts/verify-codex-plugin.mjs --codex "$desktop_codex"
 ```
 
 成功后可用 `rmdir "$test_tmp"` 清理空目录。若中断，脚本会打印保留的测试目录。保持同一 `TMPDIR`，将 `--install 路径` 改为 `--resume 保留的测试目录` 即可接续。此脚本通过桌面 Codex 的 app-server 调用工具，测试范围见[公开安装验收记录](../PLAN.md#从公开首页下载后的验收)。
+
+已有项目级注册时，先确认用户插件指向原账号、日志和下载目录，并在项目外的新聊天验证版本和绑定。项目里的手工注册可能遮住同名插件。切换前备份项目的 `.codex/config.toml`，只撤下旧 MailAster 服务、对应的环境变量段和专门禁用该插件的设置，保留其他项目配置。原服务若有只读或仅草稿限制，先核对插件的权限是否一致。重开项目聊天，确认只有一个预期服务，检查版本、工具清单与原绑定。上述脚本只在临时项目中演练切换，不会迁移实际项目。
 
 ### 在独立目录验收三家邮箱
 
@@ -91,21 +99,31 @@ TMPDIR="$test_tmp" node scripts/verify-codex-plugin.mjs --codex "$desktop_codex"
 
 从旧开发签名首次迁到固定启动器时，在自己的终端对原别名执行 `"$mailaster_bin" account authorize-upgrade 别名`。如 macOS 提示，选择「始终允许」，再用 `"$mailaster_bin" account authorize-upgrade 别名 --check-only` 静默确认。原邮箱授权码和投递回执都沿用。后台读信始终关闭钥匙串弹窗。以后更新经过同一发布者签署的邮件逻辑时，启动器的字节与钥匙串身份保持一致。若更换原生启动器、固定的 Node 运行时或本机发布者身份，需要重新认可新的程序身份。维护者的公钥、固定启动器和签名工具保存在 `~/.local/share/mailaster-publisher/`。
 
-在 Codex 中用 campus-test 起草邮件，指定收件地址，并将最终草稿提交确认。MailAster 会返回待确认编号。在自己的终端运行 `"$mailaster_bin" approve 编号`，逐项核对 From、To、Cc、Bcc、主题、最终正文与附件，然后通过系统身份验证。窗口取消或运行 `reject 编号` 即结束这次请求；想再次发同一草稿须重新申请编号。
+### 聊天审阅与投递
 
-若希望自己的 QQ、复旦和 163 三个绑定主地址之间直接互发，可以在本机启用这组账号。下面的别名换成自己已绑定的三个别名。
+升级后在目标项目创建空白聊天。切换前创建的聊天可能仍保留旧工具列表。先检查是否有 `forward_email`、`delivery_status` 和 `stop_delivery`，并确认没有 `submit_internal`。若缺少新工具，核对项目的 `.codex/config.toml` 和插件实际加载版本，暂缓准备投递。已有的审阅请先查原编号，避免跨会话重复准备。
 
-```sh
-"$mailaster_bin" internal-sending enable qq-test campus-test netease-test
-```
+发送只在支持 MCP Apps 的交互式桌面宿主开放。宿主检查覆盖签名程序与启动进程链。工具声明使用 [MCP Apps 的界面资源与应用可见性](https://developers.openai.com/plugins/reference)，单次卡片令牌只放在组件元数据中。服务依赖宿主隔离卡片私有信息、限制工具调用来源并如实传递用户操作。协议本身不提供真人身份证明。普通 CLI、无交互进程、第三方 MCP 客户端和历史互发授权均不能投递。账号登录和发布签名保持原有身份验证。
 
-Codex 会先固定新信、回复或已存草稿的最终版本，再用 `submit_internal` 提交同一请求编号。发件人和所有 To、Cc、Bcc 收件人都须属于选定的三个主地址。包含其他地址的请求仍需本人核对。SMTP 最终回执未知时查原编号及收件箱。需要关闭三账号互发时运行 `"$mailaster_bin" internal-sending disable`。
+发送工具负责准备，卡片在五分钟内有效。服务器校验冻结请求和文件内容，正文编辑只在这次审阅有效。切换聊天、重启或失去连接后需要重新审阅。草稿和早期回执可以继续查询。历史 pending 文件和互发授权文件不能重新赋予投递权限。
 
-也可以说「给这封邮件起草回复，先保存」。MailAster 会按原信的 Reply-To 准备收件人，把回复存入服务器草稿箱。之后可以继续改正文或附件，选定最终版再申请发送。
+多地址新信和转发默认分别投递。普通可见多人地址须明确选择 `delivery=shared`。也可用 `recipient_file` 指定本机 UTF-8 文本并传空 To 数组，逐行核对后发送。逐人正文可用与 To 顺序一致的 `individual_bodies`。每批最多 100 个不同地址，同时沿用账号每日限额。逐封间隔至少 6.1 秒。用 `delivery_status` 查询审阅编号，用 `stop_delivery` 停止后续投递。进程中断后只查回执，未明确拒收的项目不自动重发。
+
+回复会使用 Reply-To 和线程头，保留可见对话，默认不带原附件。普通转发使用本人地址，原信中的 Bcc 不进入转发头。普通纯文本引用会省略外部图片和样式，能定位的内嵌图片保留在对应段落，其他支持的图片放到引用末尾。带原始头的 .eml 会保留更多原始信息，也可能暴露路由或隐私字段，普通转发不会自动生成这种文件。名单检查仅能发现可直接识别的地址，须本人检查图片、压缩包和文档中的信息。
+
+### 复旦网页版引用
+
+复旦云邮箱的回复与转发采用网页版的 Original 引用区。回复在上方编辑新正文，转发在引用前填写说明。正文和历史随同一版邮件生成 HTML 与纯文本。原文日期按北京时间显示。保留常用段落、表格、内嵌图片位置及可识别的签名排版。仅允许签名中三个固定的 QQ 邮箱静态图标地址，不加载远程资源来分析原信。脚本、隐藏像素、自定义样式表和其他外部图片不会随引用重发。多人地址和密送信息需要隐藏时，历史排版可能简化。
+
+在本机复旦 IMAP 账号配置中可用 `displayName` 设置主地址显示名。重启该客户端后查看卡片的发件人一栏，核实姓名与地址。邮箱登录名、投递地址和别名不随显示名改变。要复用网页版发过的简单回复，明确指定原信和对应的已发送记录。工具 `reply_email` 接受同一父邮件的 `message_id`、已发送副本的 `reuse_reply_id` 和空 `body`，只允许同一个收件人，仍需本人在卡片里核对后点击发送。
+
+网页版「已发送」顶部的收件人姓名由网页显示。实测投递文件的 To 已包含中文名，网页仍可能显示账号。IMAP 返回的姓名也可能与网页不同。核对时请分开检查卡片、投递文件、归档界面和收件端。
+
+维护者需要核对邮件源代码时，可将单个本账号邮件标识通过标准输入提供给 `mailaster html-source 账号别名 /私有目录/新文件.txt`。输出仅包含解码后的 HTML 部件。目录须为本人独占且使用实际路径。按不可信文本处理，避免在浏览器直接执行。完成核对后清除本机临时副本。
 
 草稿修改中断后，如果草稿箱里同时出现旧版和新版，可在本机运行 `mailaster draft-check 别名 旧草稿ID 新草稿ID` 只读比较两版的来源和版本关系。两份都在时，请先核对要保留的版本。已经在「已发送」文件夹看到副本、但本机归档仍待核对时，可运行 `mailaster repair 请求编号 verify-archive`。这条命令只查询已发送副本并更新本机回执。
 
-`status 编号` 分别显示 SMTP 结果、已发送归档和草稿清理状态。出现部分拒收时核对实际收件人。回执未知时，从收件端查找对应邮件。
+`status 编号` 分别显示 SMTP 结果、已发送归档和草稿清理状态。单次群发中的每份邮件都有自己的请求编号。若 SMTP 已接受且归档显示 pending，等服务商完成存档后，逐封使用对应编号执行 `archive-check` 和 `repair 编号 verify-archive`。核对时使用原插件的账号目录。不要为消除待核对提示重新发信。出现部分拒收时核对实际收件人。回执未知时，从收件端查找对应邮件。
 
 从 dev.7 起，`mailaster archive-check 请求编号` 可只读检查当前绑定的已发送夹，显示原始邮件头的匹配数、扫描进度和结果。要核对某一份副本，可将该邮件的 MailAster 标识从标准输入交给 `mailaster archive-check 请求编号 --candidate-stdin`。输出会分别说明完整邮件头、服务器按字段返回的邮件头和 IMAP 信封是否与原件相符。需要更新原回执时，再运行 `mailaster repair 请求编号 verify-archive`。
 

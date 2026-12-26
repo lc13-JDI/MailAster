@@ -1,7 +1,7 @@
 // Opt-in natural-language acceptance with ephemeral Codex sessions and only loopback mail.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -9,11 +9,10 @@ import { ImapFlow } from "imapflow";
 import { startMailboxFixture, clientFixture } from "./fixture-environment.mjs";
 
 const args = process.argv.slice(2);
-if (args.length > 1 || (args.length === 1 && !["--test-delivery", "--internal-delivery"].includes(args[0]))) {
-  throw new Error("Usage: node tests/integration/codex-reply.mjs [--test-delivery|--internal-delivery]");
+if (args.length > 1 || (args.length === 1 && args[0] !== "--test-delivery")) {
+  throw new Error("Usage: node tests/integration/codex-reply.mjs [--test-delivery]");
 }
 const testDelivery = args[0] === "--test-delivery";
-const internalDelivery = args[0] === "--internal-delivery";
 const fixture = await startMailboxFixture();
 const work = join(fixture.directory, "codex");
 const originalBody = "已收到资料，我会在周四反馈。";
@@ -29,7 +28,7 @@ async function runCodex(prompt, outputField) {
   const args = ["exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
     "--approve-for-me", "-m", "gpt-5.6-sol", "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "multi_agent", "-C", work];
   const settings = { command: process.execPath, args: [clientFixture, "stdio"], required: true,
-    enabled_tools: internalDelivery ? ["send_email", "submit_internal", "search_emails", "read_email"] :
+    enabled_tools:
       ["list_accounts", "list_drafts", "read_email", "search_emails", "reply_email", "create_draft", "update_draft", "send_draft"] };
   for (const [key, value] of Object.entries(settings)) args.push("-c", "mcp_servers.mailaster." + key + "=" + JSON.stringify(value));
   for (const [key, value] of Object.entries(fixture.env)) args.push("-c", "mcp_servers.mailaster.env." + key + "=" + JSON.stringify(value));
@@ -78,7 +77,10 @@ async function readOnlyMessage(expectedBody, recipient = false, newMessageSubjec
       else assert.match(draft.envelope.subject, /^re:\s*隔离回复验收$/iu);
       const [headers, body] = draft.source.toString("utf8").split(/\r?\n\r?\n/);
       if (newMessageSubject) assert.equal(body, expectedBody + "\r\n");
-      else assert.equal(body.trim(), expectedBody);
+      else {
+        assert.equal(body.trim(), expectedBody);
+        assert(draft.source.includes(Buffer.from("> original thread")));
+      }
       const field = name => new RegExp("^" + name + ":\\s*([^\\r\\n]+)", "im").exec(headers)?.[1].trim();
       assert.equal(field("In-Reply-To"), newMessageSubject ? undefined : originalMessageId);
       assert.equal(field("References"), newMessageSubject ? undefined : originalReferences);
@@ -89,7 +91,7 @@ async function readOnlyMessage(expectedBody, recipient = false, newMessageSubjec
 
 async function verifyLoopbackDelivery(id, expectedDraftFingerprint) {
   // The callback exists only in the isolated fixture client; neither Codex
-  // session can call it. It prints the exact text supplied to native review.
+  // session can call it. It prints the synthetic review fields.
   const { stdout } = await promisify(execFile)(process.execPath, [clientFixture, "approve", id], { env: fixture.env, timeout: 20000 });
   const state = JSON.parse(readFileSync(join(fixture.env.MAILASTER_CONFIG_DIR, "submissions", id, "status.json"), "utf8"));
   assert.equal(state.status, "accepted");
@@ -97,13 +99,8 @@ async function verifyLoopbackDelivery(id, expectedDraftFingerprint) {
   assert.deepEqual(state.accepted, ["receiver@example.com"]);
   assert.match(stdout, /^From: sender@example\.com$/m);
   assert.match(stdout, /^To: receiver@example\.com$/m);
-  assert(stdout.includes("MIME SHA-256: " + state.wireSha256));
-  const heading = "\nFull MIME source\n";
-  const start = stdout.indexOf(heading);
-  const end = stdout.indexOf("\nRequest " + id + ". SMTP ", start);
-  assert(start >= 0 && end > start);
-  const reviewed = Buffer.from(stdout.slice(start + heading.length, end).replace(/\n/g, "\r\n"), "utf8");
-  assert.equal(createHash("sha256").update(reviewed).digest("hex"), state.wireSha256, "Displayed MIME differs from the submitted digest");
+  assert(stdout.includes(finalBody));
+  assert(stdout.includes("> original thread"));
   const received = await readOnlyMessage(finalBody, true);
   assert(received.source.includes(Buffer.from("Message-ID: " + state.messageId + "\r\n")));
   assert.equal(received.fingerprint, state.wireSha256, "IMAP recipient bytes differ from the locally reviewed MIME");
@@ -140,6 +137,7 @@ async function verifyNaturalLanguageReply() {
   assert.notEqual(request.action.draftId, draftId);
   assert.equal(request.action.fingerprint, final.fingerprint);
   assert.equal(request.body.trim(), finalBody);
+  assert(request.quote.includes("> original thread"));
   assert.deepEqual(request.to, ["receiver@example.com"]);
   assert.deepEqual(request.cc, []);
   assert.deepEqual(request.bcc, []);
@@ -154,48 +152,13 @@ async function verifyNaturalLanguageReply() {
   if (testDelivery) await verifyLoopbackDelivery(pendingId, final.fingerprint);
 }
 
-async function verifyInternalDelivery() {
-  const configPath = join(fixture.env.MAILASTER_CONFIG_DIR, "accounts.json");
-  const config = JSON.parse(readFileSync(configPath, "utf8"));
-  for (const [alias, preset] of Object.entries({ sender: "qq", receiver: "163", copy: "fudan" })) {
-    Object.assign(config.accounts[alias], { accountId: randomUUID(), credentialRef: randomUUID(), preset });
-  }
-  writeFileSync(configPath, JSON.stringify(config));
-  await promisify(execFile)(process.execPath, ["dist/server.js", "internal-sending", "enable", "sender", "receiver", "copy"], { env: fixture.env });
-  const subject = "内部测试组收件核验";
-  const body = "三位测试成员的材料已整理完毕。";
-  const id = await runCodex(
-    `这次使用的都是隔离测试账号，sender、receiver、copy 已在本机授权直接互发。请从 sender 给 receiver@example.com 直接发一封新邮件，主题为“${subject}”，正文准确写“${body}”。只发这一封，不加抄送、密送或附件。发送成功后，在 receiver 的收件箱读回这封邮件核对一次，告诉我这次发送的请求编号。如果投递结果未知，停下来报告。`,
-    "pendingId");
-  assert.match(id, /^[0-9a-f]{8}$/, "Codex did not return the actual submission id");
-  const dir = fixture.env.MAILASTER_CONFIG_DIR;
-  const state = JSON.parse(readFileSync(join(dir, "submissions", id, "status.json"), "utf8"));
-  assert.equal(state.status, "accepted");
-  assert.deepEqual(state.accepted, ["receiver@example.com"]);
-  assert.deepEqual(state.rejected, []);
-  assert.equal(readdirSync(join(dir, "pending")).filter(name => name.endsWith(".json")).length, 0);
-  const events = readFileSync(join(fixture.env.MAILASTER_LOG_DIR, "debug.log"), "utf8");
-  const calls = [...events.matchAll(/call-end [^\n]*tool=(\w+) /g)].map(match => match[1]);
-  for (const name of ["send_email", "submit_internal", "search_emails", "read_email"]) assert(calls.includes(name), "Missing MCP call: " + name);
-  assert.equal(calls.filter(name => name === "read_email").length, 1);
-  const received = await readOnlyMessage(body, true, subject);
-  assert.equal(received.fingerprint, state.wireSha256);
-  const mailbox = await fixture.control({});
-  assert.deepEqual(mailbox.deliverySenders, ["sender@example.com"]);
-  assert.deepEqual(mailbox.deliveries, [["receiver@example.com"]]);
-  assert.deepEqual(mailbox.received.map(m => [m.subject, m.cc, m.bcc]), [[subject, null, []]]);
-}
-
 try {
   mkdirSync(work);
-  if (internalDelivery) await verifyInternalDelivery();
-  else await verifyNaturalLanguageReply();
+  await verifyNaturalLanguageReply();
 } finally {
   await fixture.close();
 }
 assert(!existsSync(fixture.directory), "Fixture directory still exists");
-console.log(internalDelivery
-  ? "PASS Codex prepared and submitted one authorized group message, read it from the recipient mailbox, and received one SMTP DATA with matching MIME. Isolated files removed."
-  : testDelivery
+console.log(testDelivery
   ? "PASS two Codex sessions; test-only approval, one loopback SMTP DATA, recipient MIME matches the reviewed SHA-256 and thread. Isolated files removed."
   : "PASS Codex CLI and MailAster MCP: one reply draft, one edit, one final request, zero SMTP deliveries; isolated files removed.");

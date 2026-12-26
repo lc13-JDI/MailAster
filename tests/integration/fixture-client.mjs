@@ -1,7 +1,8 @@
 // Invoked only by the isolated protocol tests. The package ships dist/ only.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { runCli } from '../../dist/cli.js';
+import { readPendingWithDigest } from "../../dist/pending.js";
+import { deliverReviewed, formatPending, runCli } from '../../dist/cli.js';
 import { AccountManager } from '../../dist/accounts.js';
 import { probe } from '../../dist/auth/imap-connection.js';
 import { createImapProvider } from '../../dist/provider-factory.js';
@@ -35,20 +36,15 @@ if (mode === 'stdio') {
     username: config.email, password: mode === 'probe' ? 'synthetic-fixture-only' : 'invalid-fixture-secret',
   });
   console.log(JSON.stringify(result));
-} else if (mode === 'user-review') {
-  // This path uses the packaged macOS review window and LocalAuthentication.
-  process.exit(await runCli(['approve', ...args], { getProvider: connect }));
-} else if (mode === 'approve' || mode === 'cancel' || mode === 'repair' || mode === 'status') {
-  const command = mode === 'cancel' ? 'approve' : mode;
-  const code = await runCli([command, ...args], {
-    getProvider: connect,
-    confirmPresence: async review => {
-      // Print the review supplied to the OS helper for assertions in the parent.
-      console.log(review);
-      return mode === 'approve';
-    },
-  });
-  process.exit(code);
-} else {
-  throw new Error('Unexpected fixture client mode');
-}
+ } else if (mode === 'repair' || mode === 'status') {
+  process.exit(await runCli([mode,...args],{getProvider:connect}));
+} else if (mode === 'approve' || mode === 'cancel') {
+  // Test adapter accepts only synthetic accounts on the fixture's loopback ports.
+  const frozen=readPendingWithDigest(args[0]);
+  if (!frozen) process.exit(1);
+  try {
+    const code=await deliverReviewed(frozen.spec,frozen.digest,{ getProvider:connect,print:console.log },
+      async snapshot=>{console.log(formatPending(snapshot));return mode==='approve'?snapshot.body:undefined},()=>true);
+    process.exit(code);
+  } catch(e) { console.log(e.message);process.exit(1); }
+} else throw Error("Unexpected fixture client mode");

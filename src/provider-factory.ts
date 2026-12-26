@@ -5,8 +5,7 @@ import { getGmailClient } from "./auth/gmail-oauth.js";
 import { createProvider as boundImapProvider, type ProviderHooks } from "./auth/bound-provider.js";
 export { createImapProvider, type ProviderHooks } from "./auth/bound-provider.js";
 
-// Builds a connected provider for one account. Shared by the MCP server and
-// the approve CLI so both send through exactly the same code.
+// The MCP server and account-management CLI share the same provider factory.
 export async function createProvider(alias: string, config: AccountConfig, configDir: string, hooks: ProviderHooks = {}): Promise<MailProvider> {
   if (config.provider === "gmail") {
     const gmail = await getGmailClient(configDir, alias);

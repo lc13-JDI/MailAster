@@ -44,7 +44,7 @@ async function cli(command: string, id: string) {
 
 async function queue(subject: string, to = ["receiver@example.com"]) {
   const text = await call("send_email", {
-    account: "sender", to, subject, body: "Protocol payload", confirm_new_recipient: true,
+    account: "sender", to, subject, delivery:"shared", body: "Protocol payload", confirm_new_recipient: true,
   });
   return pendingId(text);
 }

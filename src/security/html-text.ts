@@ -32,6 +32,7 @@ interface OpenElement {
   tag: string;
   hidden: boolean;
   background?: Rgb;
+  link?: { href: string; start: number };
 }
 
 function parseColor(raw: string | undefined): Rgb | undefined {
@@ -179,6 +180,7 @@ function elementFacts(tag: string, attrs: Map<string, string>, rules: StyleRule[
 }
 
 const ENTITIES: Record<string, string> = {
+  commat: "@", period: ".", lowbar: "_", plus: "+",
   amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", copy: "©", reg: "®",
   hellip: "…", mdash: "—", ndash: "–", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”",
   euro: "€", pound: "£", yen: "¥", trade: "™", bull: "•", middot: "·", zwnj: "", zwj: "", shy: "",
@@ -204,7 +206,7 @@ function visibleLength(text: string): number {
   return collapse(text).trim().length;
 }
 
-export function htmlToVisibleText(html: string): VisibleText {
+export function htmlToVisibleText(html: string, inlineCids: string[] = []): VisibleText {
   const rules: StyleRule[] = [];
   const styleRe = /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi;
   let sm: RegExpExecArray | null;
@@ -281,6 +283,12 @@ export function htmlToVisibleText(html: string): VisibleText {
       for (let i = stack.length - 1; i >= 0; i--) {
         if (stack[i].tag === tag) {
           wasHidden = stack[i].hidden;
+          // Walk nested markup normally so invisible children cannot reappear in a link label.
+          const link = stack[i].link;
+          if (!wasHidden && link) {
+            const label = out.slice(link.start).trim();
+            if (label && !label.includes(link.href)) push(` (${link.href})`);
+          }
           stack.length = i;
           break;
         }
@@ -314,26 +322,16 @@ export function htmlToVisibleText(html: string): VisibleText {
     }
     if (BLOCK_ELEMENTS.has(tag) && !hidden) newline();
     if (tag === "img" && !hidden) {
+      const src = (attrs.get("src") ?? "").trim();
+      const index = /^cid:/i.test(src) ? inlineCids.indexOf(src.slice(4)) : -1;
       const alt = attrs.get("alt");
-      if (alt) push(`[image: ${collapse(alt)}]`);
-    }
-    if (tag === "a" && !hidden) {
-      const href = (attrs.get("href") ?? "").trim();
-      if (/^(https?:|mailto:)/i.test(href)) {
-        const closeRe = /<\/a\s*>/i;
-        const rest = html.slice(pos);
-        const m = closeRe.exec(rest);
-        const innerHtml = m ? rest.slice(0, m.index) : rest;
-        const innerText = collapse(innerHtml.replace(/<[^>]*>/g, " ")).trim();
-        if (innerText && !innerText.includes(href)) {
-          push(`${innerText} (${href})`);
-          pos = m ? pos + m.index + m[0].length : html.length;
-          continue;
-        }
-      }
+      if (index >= 0) push(`【内嵌图片 ${index + 1}】`);
+      else if (alt) push(`[image: ${collapse(alt)}]`);
     }
     if (VOID_ELEMENTS.has(tag) || rawAttrs.trim().endsWith("/")) continue;
-    stack.push({ tag, hidden, background: facts.background });
+    const href = tag === "a" && !hidden ? decodeEntities(attrs.get("href") ?? "").trim() : "";
+    const link = /^(https?:|mailto:)/i.test(href) && !/[\r\n\0]/.test(href) ? {href,start:out.length} : undefined;
+    stack.push({ tag, hidden, background: facts.background, link });
   }
 
   const text = out

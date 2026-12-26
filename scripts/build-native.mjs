@@ -56,7 +56,7 @@ if (process.platform === "darwin") {
     } else {
       execFileSync("/usr/bin/clang", ["-fobjc-arc", "-framework", "Cocoa", "-framework", "Security",
         "-framework", "LocalAuthentication", "-DMAILASTER_LAUNCHER", verification, `-DNODE_CDHASH="${cdhash}"`,
-        "native/launcher.m", "native/keychain.m", "native/approve.m", "-o", launcher], { stdio: "inherit" });
+        "native/launcher.m", "native/keychain.m", "-o", launcher], { stdio: "inherit" });
       signNative(launcher, native);
     }
     writeFileSync(join(temporary, "mailaster-worker.cjs"), worker);
@@ -73,9 +73,6 @@ if (process.platform === "darwin") {
     renameSync(launcher, join(output, "mailaster"));
     console.log("MailAster native signature: " + native.mode + (publisher ? ", pinned P-256 worker publisher" : ""));
   } finally { rmSync(temporary, { recursive:true, force:true }); }
-  execFileSync("/usr/bin/clang", ["-fobjc-arc", "-framework", "Cocoa", "-framework", "LocalAuthentication",
-    "native/approve.m", "-o", join(output, "mailaster-approve")], { stdio: "inherit" });
-
   // The previous development build produced a raw Keychain helper here.
   // Remove only this obsolete build output, never a Keychain item.
   const legacy = join(output, "mailaster-keychain");

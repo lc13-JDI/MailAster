@@ -9,8 +9,8 @@ os_version=$(/usr/bin/sw_vers -productVersion)
 [[ ${os_version%%.*} -ge 26 ]] || fail "此测试包需要 macOS 26 或更新版本，当前为 $os_version。"
 cd -P -- "$(dirname -- "$0")"
 source_dir=$PWD
-archive="$source_dir/distribution/mailaster-0.1.0-dev.8.tgz"
-pkg_sha=2cfbf88aaaf21c1777d249f0397324378b3d2fc486e9f8caa97ea6c585a45847
+archive="$source_dir/distribution/mailaster-0.1.0-dev.12.tgz"
+pkg_sha=904cd2ee7dce93929aecfb4ca99984fb76373f238581a68aa70e787796e3c0d8
 node_sha=2e3f1286a7eb3736346ed1803e458a0ff909e2b2d5bc746144dcb76970e9b99d
 node_archive_sha=fb526811860f81dcac7dd8b2b55eca4accfc5d61c3b7c2508f2639faee8a738d
 node_base=node-v22.23.1-darwin-arm64

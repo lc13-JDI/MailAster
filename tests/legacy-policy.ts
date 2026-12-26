@@ -1,10 +1,11 @@
-import type { AccountManager } from "./accounts.js";
+// Historical file format used only to construct and validate migration fixtures.
+import type { AccountManager } from "../src/accounts.js";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Preset } from "./auth/presets.js";
-import type { PendingSend } from "./pending.js";
-import { strictAddress } from "./providers/headers.js";
+import type { Preset } from "../src/auth/presets.js";
+import type { PendingSend } from "../src/pending.js";
+import { strictAddress } from "../src/providers/headers.js";
 
 type InternalSend = Pick<PendingSend, "account" | "accountId" | "accountEmail" | "from" | "to" | "cc" | "bcc" | "tool" | "taintedBy"> & { reason?: string };
 type Member = { alias: string; accountId: string; email: string; preset: Preset };

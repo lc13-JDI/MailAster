@@ -14,7 +14,7 @@
 static Boolean allowed = true;
 static OSStatus setStatus, getStatus, itemStatus;
 static BOOL ignoreSetting, failVerification;
-static NSUInteger accesses, confirms, interactiveCopies;
+static NSUInteger accesses, interactiveCopies;
 static BOOL upgradeFixture, foreground = YES, loseForeground;
 static OSStatus interactiveStatus;
 static BOOL fixtureForeground(void) { return foreground; }
@@ -70,7 +70,6 @@ static OSStatus deleteItem(CFDictionaryRef query) {
 #define SecItemDelete deleteItem
 #import "../../native/keychain.m"
 
-int confirmMailAsterReview(NSString *review) { confirms++; return 0; }
 
 int main(void) { @autoreleasepool {
     NSDictionary *binding = @{ @"accountId":NSUUID.UUID.UUIDString, @"preset":@"qq", @"email":@"fixture@example.com" };
@@ -93,8 +92,7 @@ int main(void) { @autoreleasepool {
     if (![handlePrivateRequest(request)[@"error"] isEqual:@"keychain-quiet-unavailable"] || accesses != 2 || !allowed) return 10;
     failVerification = NO;
 
-    // The send-confirmation dispatch uses only the fixture callback.
-    if (![handlePrivateRequest(@{@"op":@"confirm", @"review":@"fixture"})[@"value"] isEqual:@YES] || confirms != 1) return 6;
+    if (handlePrivateRequest(@{@"op":@"confirm", @"review":@"fixture"})[@"value"]) return 6;
     NSDictionary *cases = @{
         @(errSecInteractionNotAllowed):@"keychain-interaction-required", @(errSecInteractionRequired):@"keychain-interaction-required",
         @(errSecDatabaseLocked):@"keychain-locked", @(errSecAuthFailed):@"keychain-access-denied",

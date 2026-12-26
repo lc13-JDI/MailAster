@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 it("validates the actual public tarball and the frozen launcher's minimum macOS release", () => {
-  const archive = "distribution/mailaster-0.1.0-dev.8.tgz";
+  const archive = "distribution/mailaster-0.1.0-dev.12.tgz";
   const bytes = readFileSync(archive);
   const digest = createHash("sha256").update(bytes).digest("hex");
   const install = readFileSync("install.command","utf8");
@@ -133,4 +133,11 @@ describe("public installer file reconciliation", () => {
     expect(readFileSync(join(target,"zzz"),"utf8")).toBe("mine");
     expect(readFileSync(join(target,".public-install.json"))).toEqual(previous);
   });
+});
+
+it("keeps previous mailbox, log and download paths when upgrading without shell overrides",async()=>{
+  const {launcherConfig}=await import("../../scripts/manage-codex-plugin.mjs");
+  const previous={ MAILASTER_CONFIG_DIR:"/fixture/original accounts", MAILASTER_LOG_DIR:"/fixture/logs",MAILASTER_DOWNLOAD_DIR:"/fixture/files",OTHER:"discard"};
+  const config=JSON.parse(launcherConfig("/fixture/app",{HOME:"/fixture"},previous));
+  expect(config.mcpServers.mailaster.env).toEqual({MAILASTER_CONFIG_DIR:previous.MAILASTER_CONFIG_DIR,MAILASTER_LOG_DIR:previous.MAILASTER_LOG_DIR,MAILASTER_DOWNLOAD_DIR:previous.MAILASTER_DOWNLOAD_DIR});
 });

@@ -86,7 +86,7 @@ describe("approval: external", () => {
     expect(queue).toHaveLength(1);
     const spec = queue[0];
     expect(result.content[0].text).toContain(`Pending id: ${spec.id}`);
-    expect(result.content[0].text).toContain(`mailaster approve ${spec.id}`);
+    expect(result.content[0].text).not.toContain(`mailaster approve ${spec.id}`);
     expect(result.content[0].text).toMatch(/nothing was sent/);
     expect(spec).toMatchObject({
       account: "personal", tool: "send_email", reason: "approval", action: { kind: "send" },
@@ -116,7 +116,7 @@ describe("approval: external", () => {
       action: { kind: "reply", messageId: "msg-1", replyAll: true }, subject: "Re: Hello", body: "Thanks",
       to: ["Sender <sender@example.net>", "peer@example.org"], cc: ["cc@example.org", "extra@example.org"],
     });
-    expect(byTool.forward_email).toMatchObject({ action: { kind: "forward", messageId: "msg-1" }, to: ["other@example.com"], subject: "Fwd: Hello", body: expect.stringContaining("original body") });
+    expect(byTool.forward_email).toMatchObject({ action: { kind: "forward", messageId: "msg-1" }, to: ["other@example.com"], subject: "Fwd: Hello", body: "FYI", quote: expect.stringContaining("original body") });
     expect(byTool.send_draft).toMatchObject({ action: { kind: "sendDraft", draftId: "d1", fingerprint: "fp-1" }, to: ["To <draft-to@example.com>"], cc: ["draft-cc@example.org"] });
     expect(byTool.send_template).toMatchObject({ action: { kind: "send" }, to: ["x@example.org"], subject: "Welcome aboard", body: "template body" });
   });

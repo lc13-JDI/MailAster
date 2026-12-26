@@ -135,9 +135,9 @@ def structure(part):
     pairs = (part.get_params() or [])[1:]
     params = "(" + " ".join(quote(k) + " " + quote(v) for k, v in pairs) + ")" if pairs else "NIL"
     filename = part.get_filename()
-    disposition = f'("attachment" ("filename" {quote(filename)}))' if filename else "NIL"
+    disposition = f'({quote(part.get_content_disposition() or "attachment")} ("filename" {quote(filename)}))' if filename else "NIL"
     raw = part.as_bytes(policy=policy.SMTP).partition(b"\r\n\r\n")[2]
-    fields = [quote(part.get_content_maintype()), quote(part.get_content_subtype()), params, "NIL", "NIL",
+    fields = [quote(part.get_content_maintype()), quote(part.get_content_subtype()), params, quote(part.get("Content-ID")), "NIL",
               quote(part.get("Content-Transfer-Encoding", "7bit")), str(len(raw))]
     if part.get_content_maintype() == "text":
         fields.append(str(raw.count(b"\n")))
@@ -478,6 +478,38 @@ if __name__ == "__main__":
                 seed_attachment_size()
             if request.get("seed") == "qq-archive-account":
                 USERS.add("mailaster-protocol-fixture@qq.com")
+            if request.get("seed") == "related":
+                msg = EmailMessage(policy=policy.SMTP)
+                msg["From"] = "office@example.com"
+                msg["To"] = "sender@example.com"
+                msg["Subject"] = "行程图"
+                msg.set_content("plain version")
+                msg.add_alternative('<p>入口</p><img src="cid:guide@example.com">'
+                                    '<img src="https://example.com/track"><p>出口</p>'
+                                    '<a href="https://example.com/info">说明<span hidden>SECRET</span></a>',
+                                    subtype="html")
+                msg.get_payload()[1].add_related(b"inline-fixture", maintype="image", subtype="png",
+                    cid="<guide@example.com>", filename="路线.png", disposition="inline")
+                append("sender@example.com", "INBOX", msg.as_bytes())
+            if request.get("seed") == "class":
+                USERS.update(f"person{i}@example.com" for i in range(36))
+                msg = EmailMessage(policy=policy.SMTP)
+                msg["From"] = "office@example.com"
+                msg["To"] = "sender@example.com, class@example.com"
+                msg["Subject"] = "课程安排"
+                msg.set_content("通知正文")
+                msg.add_attachment(b"fixture-only", maintype="text", subtype="plain", filename="通知.txt")
+                append("sender@example.com", "INBOX", msg.as_bytes())
+            if request.get("class_report"):
+                copies = []
+                for i in range(36):
+                    address = f"person{i}@example.com"
+                    for _, _, raw, _ in mailboxes[address, "INBOX"]:
+                        msg = BytesParser(policy=policy.SMTP).parsebytes(raw)
+                        copies.append([address, str(msg["To"]), msg.get("Cc"), msg.get("Bcc"),
+                            msg.get_body().get_content(), [p.get_payload(decode=True).decode() for p in msg.iter_attachments()]])
+                print(json.dumps(copies), flush=True)
+                continue
             if request.get("seed") in ("thread", "thread_multi_reply"):
                 seed_thread(request["seed"] == "thread_multi_reply")
             inbox = mailboxes["receiver@example.com", "INBOX"]
@@ -487,4 +519,11 @@ if __name__ == "__main__":
                 received.append({"subject": str(msg["Subject"]), "bcc": msg.get_all("Bcc", []),
                                  "to": msg.get("To"), "cc": msg.get("Cc"), "reply": msg.get("In-Reply-To"),
                                  "references": msg.get("References"), "unread": r"\Seen" not in flags})
+                if request.get("reply_report"):
+                    received[-1].update(body=msg.get_body().get_content(),
+                                        cids=[p.get("Content-ID") for p in msg.iter_attachments()],
+                                        files=[p.get_payload(decode=True).decode() for p in msg.iter_attachments()])
+            if request.get("reply_report"):
+                print(json.dumps(received), flush=True)
+                continue
             print(json.dumps({"deliveries": deliveries, "deliverySenders": delivery_senders, "received": received}), flush=True)

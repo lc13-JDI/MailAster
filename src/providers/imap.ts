@@ -134,7 +134,8 @@ function attachmentFilename(node: any): string | undefined {
 }
 
 function isAttachmentNode(node: any): boolean {
-  return !!node && (node.disposition === "attachment" ||
+  return !!node && (node.disposition === "attachment" || nodeMimeType(node) === "message/rfc822" ||
+    (node.id && nodeMimeType(node).startsWith("image/")) ||
     (!!attachmentFilename(node) && !nodeMimeType(node).startsWith("multipart/")));
 }
 
@@ -189,8 +190,12 @@ async function fetchAttachmentBody(imap: ImapFlow, uid: number, part: string, si
  * Walk a bodyStructure and return the part path of the most readable text part.
  * Prefer text/plain, fall back to text/html, skip anything marked as attachment.
  */
-function findReadableTextPart(bodyStructure: any): { part: string; html: boolean } | undefined {
+function findReadableTextPart(bodyStructure: any, preferHtml = false): { part: string; html: boolean } | undefined {
   if (!bodyStructure) return undefined;
+  if (preferHtml) {
+    const part = findTextPart(bodyStructure, "text/html");
+    if (part) return { part, html: true };
+  }
   const plain = findTextPart(bodyStructure, "text/plain");
   if (plain) return { part: plain, html: false };
   const html = findTextPart(bodyStructure, "text/html");
@@ -446,16 +451,24 @@ export class ImapProvider implements MailProvider {
     return uids.sort((a, b) => b - a);
   }
 
-  async readMessage(messageId: string): Promise<EmailMessage> {
-    return this.fetchMessage(messageId);
+  async readMessage(messageId: string, options?: { preferHtml?: boolean }): Promise<EmailMessage> {
+    return this.fetchMessage(messageId, options?.preferHtml);
   }
 
-  private async fetchMessage(messageId: string): Promise<EmailMessage> {
+  async readSentMessage(messageId: string): Promise<EmailMessage> {
+    const { folder } = decodeImapId(messageId, this.accountKey ?? this.email, false);
+    if (!messageId.startsWith("imap-") || folder !== await this.findSpecialFolder("\\Sent"))
+      throw Error("Choose a previous reply from this account's Sent folder.");
+    return this.fetchMessage(messageId, true);
+  }
+
+  private async fetchMessage(messageId: string, preferHtml = false): Promise<EmailMessage> {
     const { uid, folder, lock } = await this.lockMessage(messageId);
     try {
       const validity = this.mailboxValidity();
       const { rows, flags } = await fetchUidRows(this.imap, [uid], {
-        envelope: true, internalDate: true, bodyStructure: true, headers: ["authentication-results", "date", "in-reply-to", "references"],
+        envelope: true, internalDate: true, bodyStructure: true,
+        headers: ["authentication-results", "date", "in-reply-to", "references", "list-id", "resent-from", "resent-date"],
       });
       const metadata = rows.filter(row => row.uid === uid && row.envelope);
       if (metadata.length !== 1) throw new Error("Could not identify this message's envelope. Refresh the message.");
@@ -466,7 +479,7 @@ export class ImapProvider implements MailProvider {
         (selected && selected.specialUse === "\\Drafts") || observedFlags?.has("\\draft");
 
       if (messageId.startsWith("draft-") && observedFlags?.has("\\deleted")) throw new Error("Draft was removed. List drafts again.");
-      const textPart = findReadableTextPart(meta.bodyStructure);
+      const textPart = findReadableTextPart(meta.bodyStructure, preferHtml);
       let body = "";
       let bodyIsHtml = false;
       if (textPart) {
@@ -488,6 +501,10 @@ export class ImapProvider implements MailProvider {
       };
       const replyToAddresses = formatAddresses(meta.envelope?.replyTo);
       const date = isoTime(meta.envelope?.date);
+      const attachments = extractImapAttachments(meta.bodyStructure);
+      const headers = meta.headers?.toString("utf8") ?? "";
+      const hasBody = (type: string) => !isAttachmentNode(meta.bodyStructure) &&
+        (nodeMimeType(meta.bodyStructure) === type || !!findTextPart(meta.bodyStructure, type));
       if (this.mailboxValidity() !== validity) throw new Error("Mailbox UIDVALIDITY changed while reading this message.");
       return {
         id: messageId,
@@ -501,14 +518,21 @@ export class ImapProvider implements MailProvider {
         snippet: body.slice(0, 100),
         date, headerDate: headerValue(meta.headers, "date") || date, receivedAt: isoTime(meta.internalDate),
         isRead: observedFlags?.has("\\seen"),
+        isDraft: !!inDrafts,
         rfcMessageId: meta.envelope?.messageId,
         inReplyTo: readableParentId(headerValue(meta.headers, "in-reply-to") || meta.envelope?.inReplyTo),
         references: headerValue(meta.headers, "references") || undefined,
         labels: [],
-        hasAttachments: collectAttachmentNodes(meta.bodyStructure).length > 0,
+        hasAttachments: attachments.length > 0,
+        structure: {
+          plain: hasBody("text/plain"), html: hasBody("text/html"),
+          embedded: attachments.filter(a => a.mimeType === "message/rfc822").length,
+          inlineImages: attachments.filter(a => a.cid).length,
+          listId: /^list-id:/im.test(headers), resent: /^resent-(from|date):/im.test(headers),
+        },
         body,
         bodyIsHtml: bodyIsHtml || undefined,
-        attachments: extractImapAttachments(meta.bodyStructure),
+        attachments,
       };
     } finally {
       lock.release();
@@ -1109,6 +1133,8 @@ function toNodemailerAttachments(atts: Attachment[] | undefined) {
 function extractImapAttachments(bodyStructure: any): AttachmentInfo[] {
   return collectAttachmentNodes(bodyStructure).map((node) => ({
     id: node.part ?? "",
+    cid: /^image\/(png|jpeg|gif|webp)$/i.test(nodeMimeType(node)) && /^<?[\w.@+-]{1,200}>?$/.test(node.id ?? "")
+      ? node.id.replace(/[<>]/g,"") : undefined,
     filename: attachmentFilename(node) ?? "",
     mimeType: nodeMimeType(node) || "application/octet-stream",
     size: node.size ?? 0,
