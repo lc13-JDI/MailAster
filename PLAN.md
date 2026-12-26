@@ -156,3 +156,24 @@
 - [x] 从 dev.9 用 `install.command` 升级日常插件至 0.1.0-dev.12。安装记录 22 份摘要匹配，程序包 10 份文件与验收包逐字节相同。固定启动器、账号配置、数据目录及 17 份原回执均未变化。三家绑定的静默钥匙串检查及 IMAP、SMTP 登录通过，可识别已发送和草稿箱。管理菜单实际列出三家绑定并退出。
 - [x] 撤下临时项目注册，原配置逐字节恢复。项目内、外分别启动新的临时 Codex 会话，均只有一个 dev.12 服务。16 个工具含转发、查回执和停止投递，回复支持复用，未发现旧免审入口。两次 `list_accounts` 都显示三家要求聊天审阅。插件缓存只剩 dev.12，注册内容与日常版相同。
 - [x] 日常版 CLI 在隔离目录取消合成请求，回执 cancelled，无投递、邮件标识或内容摘要。真人取消沿用先前桌面验收记录。dev.12 实际卡片由本人提交，本次安装后未再次发信。
+
+## 复旦大学电子邮箱收信扩展（0.1.0-dev.13）
+
+### 本机原型（基于 dev.12）
+
+- [x] S1　`fudan-mail` 单独匹配 `@fudan.edu.cn`。按[复旦信息办设置](https://icampus.fudan.edu.cn/yjzysx_33130/list.htm)连接 `mail.fudan.edu.cn:993`。无凭据握手通过 TLS 1.3 和证书校验，收到 IMAP 就绪响应。绑定用例先复现旧版拒绝预设，修改后通过。原 `fudan` 继续服务云邮箱。新预设无 SMTP 端点，连接检查跳过 SMTP，工具仅允许检查连接、查读、下载和单封标为已读。
+- [x] S1–S3　macOS arm64、Node 22.23.1、npm 10.9.8，隔离目录执行 `npm ci --ignore-scripts --offline --no-audit --no-fund` 和 `npm run build`。沙箱限制回环监听和原生进程校验，获准后在隔离配置中复跑。使用 `npm test -- --reporter=dot` 按文件选取账号、读取、凭据边界、附件、信号退出和 `tests/integration/fudan-mail.test.ts` 等 14 个文件，97 项通过。再按名称选取 imap、actions、mail-protocol 中的 25 项收信、附件和状态用例，全部通过。未执行发信测试或全量回归。
+- [x] S2–S3　合成邮箱经 stdio MCP 读取文件夹，按日期、发件人和中文主题查信，读取正文，下载同一中文名附件两次，核对字节和路径。五封邮件保持未读。标记指定一封后断开重连，只有该封状态改变，恢复未读被拒绝。
+- [x] 本机入口　改动前用 `node scripts/build-local-release.mjs reuse` 核验原 dev.12，旧版固定启动器只识别原三种预设。新原生启动器使用独立的本机开发签名，`node scripts/sign-native.mjs verify` 通过。隔离构建与项目构建的启动器和 worker 分别逐字节一致。保留 `artifacts/fudan-mail/mailaster` 和同目录的原生程序、worker、许可及登录入口，以便后续构建后仍能使用本次绑定。账号配置单独保存在 `~/.mailaster-fudan-mail`，密码由钥匙串保管。未改动分发包、插件、MCP 注册或远端。后续发布需处理原生启动器的预设兼容和钥匙串迁移。
+- [x] 实机 S1　本人在原生窗口输入后，`./artifacts/fudan-mail/mailaster account add <alias> fudan-mail` 完成绑定。重新启动独立 stdio MCP 进程，`list_accounts` 仅列出新绑定，`check_account` 通过钥匙串重连，IMAP 和文件夹检查均为 `ok`，收件箱可见，SMTP 为 `disabled`。未注册到日常客户端。
+- [x] 实机 S2 查读、S3 下载　沿用同一独立本机构建，经 stdio MCP 的 `list_labels`、`search_emails` 按本人指定的文件夹、收件时间和主题分页筛选。用 `read_email` 获取匹配邮件的附件清单，`download_attachment` 保存文档至指定目录。核对文件长度、摘要、DOCX 必需部件与 ZIP CRC 均通过。再次检索时，全部匹配邮件的标识和已读状态与下载前相同。未向仓库写入实信、原始标题或附件。
+- [x] 实机 S2 标记　经本人指定，在校验附件后对指定单封邮件执行 `mark_read`。用 `search_emails` 回查并断开重连复核，只有指定邮件的状态改变。恢复未读仍不在本预设开放范围内。
+- [x] 实机 S3 大附件补验　原本机入口对超过 25 MiB 的单个附件拒绝下载。仅在隔离临时构建中将收件上限调整至 50 MiB，经本人授权后通过 `download_attachment` 取回超限压缩包，校验落盘大小、摘要和 ZIP CRC 通过。常用入口、发布包及其大小限制均未改动。
+
+### dev.13 安装与验收
+
+- [x] S1–S3 先用失败用例确认旧菜单没有新预设、旧启动器不兼容第四种绑定、底层可直接清除已读标志。补充菜单、原生绑定检查和 IMAP 限制后回归通过。新预设没有 SMTP 端点，未实现或实投发信。普通附件维持单件 25 MiB 上限。
+- [x] 在独立目录运行 `npm ci --ignore-scripts --offline --no-audit --no-fund`、`npm run build`、四个收信和绑定测试文件（20 项）、`npm run pack:local` 和 `npm run verify:install -- --offline`。构建、安装与重连通过。首次全量测试外加全局附件目录导致路径用例失败，移除环境覆盖并清理嵌套测试副本，在仓库根目录执行 `npm test -- --reporter=dot`，67 个文件的 819 项全部通过。
+- [x] S8 `node scripts/build-local-release.mjs reuse` 首次返回 2。隔离重建的 worker 与本机候选逐字节相同。本人签名后再次执行 `reuse` 通过。保留原启动器登记，单独固定支持四种预设的第二代启动器。签名包 SHA-256 为 `a1aa1ae57cf2203ca682af4f0a91b65201242c4e71b1fbe0f39853e986bceb17`。
+- [x] S8 用 `scripts/verify-local-install.mjs --codex` 对比 dev.12 → dev.13，用 `scripts/verify-codex-plugin.mjs --install` 验证独立安装、临时项目、插件重连、合成账号的收信权限及卸载保留配置。均通过。
+- [x] S8 经 `./install.command` 用同一份签名包升级。安装记录 22 项摘要一致，原配置目录、原绑定和投递回执保留。复旦电子邮箱现有绑定接入日常插件后，项目内外各用一个新的临时 Codex 会话验证，均为一个 dev.13 服务、16 个工具。通过日常插件实测 `list_accounts`、`check_account` 和 `list_labels`，IMAP 与文件夹检查通过，SMTP 为 `disabled`。未用新版额外修改实信。

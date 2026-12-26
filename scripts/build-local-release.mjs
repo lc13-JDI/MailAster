@@ -19,8 +19,9 @@ const state = join(homedir(), '.local/share/mailaster-publisher');
 const output = join(root, 'artifacts/local-publisher');
 const issuer = join(state,'publisher');
 const issuerPin = join(state,'publisher.sha256');
-const host = join(state,'mailaster-host');
-const pin = join(state,'host.sha256');
+// The original Keychain client rejects the fourth preset. Preserve its pins for dev.12.
+const host = join(state,'mailaster-host-v2');
+const pin = join(state,'host-v2.sha256');
 const sha = data => createHash('sha256').update(data).digest('hex');
 const run = (command, args, opts = {}) => execFileSync(command, args, {cwd:root, stdio:'inherit', ...opts});
 const pack = (...args) => [join(root,'scripts/pack-local.mjs'),...args];

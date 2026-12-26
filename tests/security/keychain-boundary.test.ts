@@ -27,6 +27,12 @@ describe("macOS credential boundary", () => {
         NSDictionary *binding = @{@"accountId":NSUUID.UUID.UUIDString, @"preset":@"qq", @"email":@"a@example.com"};
         NSDictionary *record = @{@"binding":binding, @"password":@"synthetic"};
         if (!recordMatchesBinding(record, binding)) return 1;
+        NSMutableDictionary *campus = [binding mutableCopy];
+        campus[@"preset"] = @"fudan-mail";
+        NSDictionary *campusRecord = @{@"binding":[campus copy], @"password":@"synthetic"};
+        if (!recordMatchesBinding(campusRecord, campus)) return 2;
+        campus[@"preset"] = @"fudan";
+        if (recordMatchesBinding(campusRecord, campus)) return 3;
         NSDictionary *others = @{@"accountId":NSUUID.UUID.UUIDString, @"preset":@"163", @"email":@"b@example.com"};
         for (NSString *field in others) {
           NSMutableDictionary *alternate = [binding mutableCopy];

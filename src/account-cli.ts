@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { AccountManager, type ImapAccountConfig } from "./accounts.js";
 import { keychain } from "./auth/keychain.js";
-import { probe } from "./auth/imap-connection.js";
-import { presetConfig, verifyPreset } from "./auth/presets.js";
+import { probe, probeSucceeded } from "./auth/imap-connection.js";
+import { isPreset, presetChoices, presetConfig, verifyPreset } from "./auth/presets.js";
 
-const usage = "mailaster account add <alias> <qq|fudan|163> | reauth <alias> [preset] | authorize-upgrade <alias> [--check-only] | check <alias> | remove <alias>";
+const usage = `mailaster account add <alias> ${presetChoices} | reauth <alias> [preset] | authorize-upgrade <alias> [--check-only] | check <alias> | remove <alias>`;
 const defaultDeps = { keychain, probe, print: (line: string) => console.log(line) };
 
 export async function checkBoundAccount(config: ImapAccountConfig, deps = defaultDeps) {
@@ -39,7 +39,7 @@ export async function runAccountCli(argv: string[], manager = new AccountManager
     if (op === "check" && previous && !presetArg) {
       const status = await checkBoundAccount(previous, deps);
       deps.print(JSON.stringify({ alias, ...status }));
-      return status.imap === "ok" && status.smtp === "ok" ? 0 : 1;
+      return probeSucceeded(previous, status) ? 0 : 1;
     }
     if (op === "remove" && previous && !presetArg) {
       // A failed Keychain deletion can be retried after restarting. The binding
@@ -56,14 +56,14 @@ export async function runAccountCli(argv: string[], manager = new AccountManager
     if (op !== "add" && op !== "reauth") throw new Error(usage);
     if (previous?.unlinking) throw new Error("Finish the pending account removal first.");
     const preset = presetArg ?? previous?.preset;
-    if (!preset || !["qq", "fudan", "163"].includes(preset)) throw new Error(usage);
+    if (!preset || !isPreset(preset)) throw new Error(usage);
     if (previous?.preset && preset !== previous.preset) throw new Error("Choose the account's original preset.");
     const credentials = await deps.keychain.prompt(alias, preset, previous?.email);
     const config: ImapAccountConfig = { ...previous, ...presetConfig(preset, credentials.username), accountId: previous?.accountId ?? randomUUID() };
     if (previous && config.email.toLowerCase() !== previous.email.toLowerCase()) throw new Error("Account identity changed.");
     const status = await deps.probe(config, { ...credentials, username: config.email });
     deps.print(JSON.stringify({ alias, ...status }));
-    if (status.imap !== "ok" || status.smtp !== "ok") return 1;
+    if (!probeSucceeded(config, status)) return 1;
     const ref = randomUUID();
     const retired = [...(previous?.retiredCredentialRefs ?? []), ...(previous?.credentialRef ? [previous.credentialRef] : [])];
     const next = { ...config, credentialRef: ref, retiredCredentialRefs: retired };

@@ -7,6 +7,7 @@ import { decodeImapId } from "./providers/imap-id.js";
 import type { ArchiveIdentity } from "./providers/sent-diagnostics.js";
 import { reviewDraft } from "./draft-review.js";
 import { KeychainAccessError } from "./auth/keychain.js";
+import { isIncomingOnly, presetChoices } from "./auth/presets.js";
 import { isDeepStrictEqual } from "node:util";
 import { AccountManager, type AccountConfig } from "./accounts.js";
 import { createProvider } from "./provider-factory.js";
@@ -34,9 +35,10 @@ export interface CliDeps {
 
 const USAGE = [
   "mailaster                 start the MCP server on stdio",
-  "mailaster account add <alias> <qq|fudan|163>  open the local account setup window",
+  `mailaster account add <alias> ${presetChoices}  open the local account setup window`,
+  "  fudan = @m.fudan.edu.cn, fudan-mail = @fudan.edu.cn (IMAP only)",
   "mailaster account authorize-upgrade <alias> [--check-only]  allow this installation to use an existing binding",
-  "mailaster account check <alias>                check IMAP and SMTP authentication",
+  "mailaster account check <alias>                check IMAP and, when enabled, SMTP authentication",
   "mailaster account reauth <alias> [preset]      renew local credentials",
   "mailaster account remove <alias>               unlink the local mailbox",
   "mailaster tool <name>     call a MailAster tool with JSON arguments on stdin",
@@ -91,6 +93,7 @@ function formatStatus(s: Submission): string {
 }
 
 function validateBinding(config: AccountConfig, spec: { accountEmail?: string; accountId?: string }) {
+  if (isIncomingOnly(config)) throw new Error("This mailbox supports incoming mail only.");
   if ((spec.accountEmail && spec.accountEmail !== config.email) ||
       (spec.accountId && (config.provider !== "imap" || spec.accountId !== config.accountId))) {
     throw new Error("This account binding has changed. Prepare a new request.");

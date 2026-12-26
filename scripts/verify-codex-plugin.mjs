@@ -81,11 +81,26 @@ async function emptyAccountsInNewChat(directory = cwd) {
       await new Promise(resolve => setTimeout(resolve, 300));
     }
     assert.equal(server?.serverInfo?.name, 'mailaster', 'Plugin MCP handshake missing.');
-    assert.equal(server.serverInfo.version, '0.1.0-dev.12');
+    assert.equal(server.serverInfo.version, '0.1.0-dev.13');
     assert.equal(Object.keys(server.tools).length, 16);
     assert(server.tools.read_email && server.tools.update_draft && server.tools.forward_email && server.tools.delivery_status && !server.tools.submit_internal, 'Incomplete MailAster inventory.');
     const result = await request('mcpServer/tool/call', { threadId: id, server: server.name, tool: 'list_accounts', arguments: {} });
     assert(!result.isError && result.content.length === 1 && /^No accounts configured\./i.test(result.content[0].text), 'Expected a fresh empty account list.');
+    // Confirm the new preset is present in the installed worker, not just the
+    // catalog. This fixture has no credential reference and cannot log in.
+    assert.equal(readFileSync(accountFile, 'utf8'), settings);
+    try {
+      writeFileSync(accountFile, JSON.stringify({ accounts: {
+        campus: { provider: 'imap', preset: 'fudan-mail', email: 'campus@example.com' },
+      }}));
+      const call = (tool, args) => request('mcpServer/tool/call', { threadId: id, server: server.name, tool, arguments: args });
+      const listing = await call('list_accounts', {});
+      assert(!listing.isError && listing.content[0].text.includes('(fudan-mail) [IMAP only'));
+      const refused = await call('mark_read', { account: 'campus', message_id: 'synthetic', read: false });
+      assert(refused.isError && refused.content[0].text.includes('only supports'), 'Unexpected unread permission.');
+    } finally {
+      writeFileSync(accountFile, settings);
+    }
     return id;
   });
 }
@@ -127,7 +142,7 @@ async function checkExistingProject() {
       throw new Error('Previous project MCP handshake missing.');
     });
   }
-  const onlyManual = rows => rows.length === 1 && rows[0].name === 'mailaster' && rows[0].serverInfo?.version === '0.1.0-dev.12' &&
+  const onlyManual = rows => rows.length === 1 && rows[0].name === 'mailaster' && rows[0].serverInfo?.version === '0.1.0-dev.13' &&
     rows[0].tools.read_email && !rows[0].tools.update_draft;
   const alreadyOverridden = readFileSync(configFile, 'utf8') === original + override;
   if (!alreadyOverridden) {

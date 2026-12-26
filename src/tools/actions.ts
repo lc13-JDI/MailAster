@@ -8,7 +8,7 @@ import { gateOutgoing, isRefusal, queueOutgoing } from "./write.js";
 registerTool(
   {
     name: "mark_read",
-    description: "Mark an email as read or unread",
+    description: "Mark one email as read or unread. The fudan-mail preset only supports marking as read.",
     inputSchema: {
       type: "object" as const,
       properties: {

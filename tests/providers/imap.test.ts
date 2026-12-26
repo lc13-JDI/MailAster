@@ -5,6 +5,7 @@ import { encodeImapId } from "../../src/providers/imap-id.js";
 function createMockImapClient() {
   const mailbox = { path: "Drafts", exists: 0, unseen: 0, uidValidity: 828n, uidNext: 400 };
   return {
+    close: vi.fn(),
     connect: vi.fn(),
     logout: vi.fn(),
     search: vi.fn(),
@@ -56,6 +57,15 @@ describe("ImapProvider", () => {
     mockImap = createMockImapClient();
     mockTransport = createMockTransport();
     provider = new ImapProvider(mockImap as any, mockTransport as any, "test@example.com");
+  });
+
+  it("refuses to clear Seen on the incoming-only Fudan provider before opening the mailbox", async () => {
+    const campus = new ImapProvider(mockImap as any, undefined, "faculty@example.com", undefined, [], "fudan-mail");
+    await expect(campus.markRead("INBOX:23", false)).rejects.toThrow(/mark.*read/i);
+    expect(mockImap.getMailboxLock).not.toHaveBeenCalled();
+    expect(mockImap.messageFlagsRemove).not.toHaveBeenCalled();
+    campus.close();
+    expect(mockImap.close).toHaveBeenCalledOnce();
   });
 
   it("has correct type and capabilities", () => {

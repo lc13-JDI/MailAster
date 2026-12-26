@@ -10,7 +10,7 @@ export interface ProviderHooks {
 }
 
 export async function createProvider(alias: string, config: AccountConfig, _configDir: string, hooks: ProviderHooks = {}): Promise<MailProvider> {
-  if (config.provider !== "imap") throw new Error("The macOS account worker supports QQ, Fudan and 163 IMAP presets.");
+  if (config.provider !== "imap") throw new Error("The macOS account worker requires a bound IMAP preset.");
   verifyPreset(config);
   const password = await keychain.read(config.credentialRef!, config);
   return createImapProvider(alias, config, { username: config.email, password }, hooks);

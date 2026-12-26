@@ -13,9 +13,11 @@ const ports = JSON.parse(readFileSync(join(base, 'fixture-ports.json'), 'utf8'))
 
 function assertFixture(alias, config) {
   const syntheticQq = alias === 'sender' && config.preset === 'qq' && config.email === 'mailaster-protocol-fixture@qq.com';
+  const endpointsMatch = config.preset === 'fudan-mail'
+    ? config.smtpHost === undefined && config.smtpPort === undefined
+    : config.smtpHost === config.host && config.smtpPort === ports.smtp;
   if (!['sender', 'receiver', 'copy'].includes(alias) || (!syntheticQq && config.email !== alias + '@example.com') ||
-      config.host !== '127.0.0.1' || config.smtpHost !== config.host ||
-      config.port !== ports.imap || config.smtpPort !== ports.smtp) {
+      config.host !== '127.0.0.1' || config.port !== ports.imap || !endpointsMatch) {
     throw new Error('The protocol fixture accepts only its synthetic loopback accounts');
   }
 }

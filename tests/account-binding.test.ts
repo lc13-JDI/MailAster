@@ -24,6 +24,34 @@ describe("local account binding", () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+  it("binds the university mailbox independently of Fudan Cloud, using IMAP only", async () => {
+    const incoming = { ...status, smtp: "disabled" };
+    deps.probe.mockResolvedValue(incoming);
+    deps.keychain.prompt.mockResolvedValue({ username: "mailaster-fixture@FUDAN.EDU.CN", password: secret });
+    expect(await runAccountCli(["add", "campus", "fudan-mail"], manager, deps)).toBe(0);
+    const bound = manager.getAccount("campus") as ImapAccountConfig;
+    expect(bound).toMatchObject({ preset: "fudan-mail", email: "mailaster-fixture@fudan.edu.cn", host: "mail.fudan.edu.cn", port: 993 });
+    expect(bound).not.toHaveProperty("smtpHost");
+    expect(bound).not.toHaveProperty("smtpPort");
+    expect(() => verifyPreset(bound)).not.toThrow();
+    for (const change of [{ host: "imap.exmail.qq.com" }, { port: 143 }, { smtpHost: "mail.fudan.edu.cn", smtpPort: 465 }]) {
+      expect(() => verifyPreset({ ...bound, ...change })).toThrow(/endpoints/);
+    }
+    for (const email of ["a@m.fudan.edu.cn", "a@fudan.edu.cn.example.com", "a@@fudan.edu.cn"]) {
+      expect(() => presetConfig("fudan-mail", email)).toThrow();
+    }
+    expect(await runAccountCli(["check", "campus"], manager, deps)).toBe(0);
+    expect(await runAccountCli(["reauth", "campus"], manager, deps)).toBe(0);
+    expect(await runAccountCli(["reauth", "campus", "fudan"], manager, deps)).toBe(1);
+    deps.probe.mockResolvedValueOnce({ ...incoming, imap: "authentication rejected" });
+    expect(await runAccountCli(["add", "other", "fudan-mail"], manager, deps)).toBe(1);
+    expect(manager.listAccounts()).not.toHaveProperty("other");
+    deps.keychain.prompt.mockResolvedValue({ username: "synthetic@m.fudan.edu.cn", password: secret });
+    expect(await runAccountCli(["add", "cloud", "fudan"], manager, deps)).toBe(1);
+    expect(JSON.stringify(deps.print.mock.calls)).not.toContain(secret);
+    expect(readFileSync(join(dir, "accounts.json"), "utf8")).not.toContain(secret);
+  });
+
   it("isolates two QQ logins across checks, failed and successful rotations, and removal", async () => {
     const first = { username: "mailaster-fixture-first@qq.com", password: secret + "-first" };
     const second = { username: "mailaster-fixture-second@qq.com", password: secret + "-second" };

@@ -44,8 +44,9 @@ export interface ImapAccountConfig extends AccountGuards {
   sentArchive?: "server" | "append";
   host: string;
   port: number;
-  smtpHost: string;
-  smtpPort: number;
+  /** Absent for incoming-only presets. Never infer an SMTP endpoint. */
+  smtpHost?: string;
+  smtpPort?: number;
 }
 
 export interface JmapAccountConfig extends AccountGuards {

@@ -190,7 +190,7 @@ async function verify() {
   }
   if (bound) {
     const expected = Object.entries(readJson(settings).accounts).map(([alias, account]) => {
-      assert(account.provider === 'imap' && account.accountId && account.credentialRef && !account.unlinking && ['qq', 'fudan', '163'].includes(account.preset));
+      assert(account.provider === 'imap' && account.accountId && account.credentialRef && !account.unlinking && ['qq', 'fudan', 'fudan-mail', '163'].includes(account.preset));
       return `- **${alias}** (${account.preset})`;
     }).sort();
     assert(expected.length > 0);

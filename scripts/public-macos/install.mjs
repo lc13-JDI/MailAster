@@ -10,8 +10,8 @@ import {
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const archiveName = "mailaster-0.1.0-dev.12.tgz";
-const packageDigest = "904cd2ee7dce93929aecfb4ca99984fb76373f238581a68aa70e787796e3c0d8";
+const archiveName = "mailaster-0.1.0-dev.13.tgz";
+const packageDigest = "a1aa1ae57cf2203ca682af4f0a91b65201242c4e71b1fbe0f39853e986bceb17";
 const nodeDigest = "2e3f1286a7eb3736346ed1803e458a0ff909e2b2d5bc746144dcb76970e9b99d";
 const receiptName = ".public-install.json";
 const signatureFile = "codex-marketplace/plugins/mailaster/.mcp.json";

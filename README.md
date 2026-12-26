@@ -1,22 +1,32 @@
 # MailAster 邮箱连接器
 
-MailAster 让你在 Codex 里查邮件、下载附件、写回复。草稿保存在邮箱里，打开网页版也能看到。聊天审阅版支持直接编辑正文，再一次确认单封或整批发送。
+MailAster 让你在 Codex 里按文件夹、日期、发件人或主题查信，阅读正文，下载附件，并按你的要求将指定邮件标为已读。查信和下载本身不会改变已读状态。
 
-支持 QQ 个人邮箱、网易 163 和复旦大学云邮箱（`@m.fudan.edu.cn`）。当前测试版需要 **Apple 芯片的 Mac、macOS 26 或更新版本，以及已登录的 Codex 桌面版**。
+**复旦大学电子邮箱（`@fudan.edu.cn`）目前仅支持收信和标为已读。** 暂不支持恢复未读、管理草稿、发信、回复、转发或群发。请选择与邮箱后缀对应的服务。
+
+| 绑定时选择 | 邮箱地址后缀 | 可用功能 |
+| --- | --- | --- |
+| 4 复旦大学电子邮箱 | `@fudan.edu.cn` | 查信、读信、下载普通附件、标为已读 |
+| 2 复旦大学云邮箱 | `@m.fudan.edu.cn` | 上述收信功能、恢复未读、草稿、审阅后发送 |
+| 1 QQ 个人邮箱、3 网易 163 | `@qq.com`、`@163.com` | 上述收信功能、恢复未读、草稿、审阅后发送 |
+
+当前测试版需要 **Apple 芯片的 Mac、macOS 26 或更新版本，以及已登录的 Codex 桌面版**。
 
 ## 安装
 
-本分支附带已签名的 0.1.0-dev.12。安装前请核对 [版本和摘要](distribution/SHA256SUMS)。从主分支下载时，以解压后所在目录的校验清单为准。
+复旦大学电子邮箱需要 **0.1.0-dev.13** 或更高版本。安装前请核对解压目录中 [版本和摘要](distribution/SHA256SUMS) 的第一行。
 
-1. [下载 MailAster（ZIP）](https://github.com/lc13-JDI/MailAster/archive/refs/heads/main.zip)，解压后打开 `MailAster-main` 文件夹。
+1. 在 GitHub 当前分支选择 **Code → Download ZIP**，解压并打开项目文件夹。使用[主分支下载包](https://github.com/lc13-JDI/MailAster/archive/refs/heads/main.zip)时，也请先确认版本。
 2. 双击 `install.command`，或在该文件夹的终端运行 `./install.command`。安装器会检查本机的 Node.js，缺少所需版本时自动从官网下载。终端显示“MailAster 已安装”后，就可以移走解压的文件夹。
 
 ## 绑定邮箱
 
 1. 在访达按 **⇧⌘G**，输入 `~/Library/Application Support/MailAster` 后回车，双击 `管理邮箱.command`。
 2. 选 **1 绑定邮箱**，选择服务商，给邮箱取个简称，例如 `my-mail`。终端会打开一个绑定窗口。
-3. 在邮箱官网为 MailAster 生成授权码，复旦云邮箱称它为“客户端专用密码”。回到绑定窗口，填写完整邮箱地址和授权码，点 **验证并绑定**。授权码保存在 Mac 钥匙串里。[QQ、163 和复旦云邮箱的操作步骤](https://github.com/lc13-JDI/MailAster/blob/main/docs/mailbox-authorization.md)
+3. 按[各邮箱的授权步骤](docs/mailbox-authorization.md)获取客户端专用密码或授权码。回到绑定窗口，填写完整邮箱地址和专用密码或授权码，点 **验证并绑定**。凭据保存在 Mac 钥匙串里。
 4. 重新打开 Codex，在“插件”里搜索 **MailAster**。开一个新聊天，输入“列出 MailAster 已绑定的邮箱”。看到刚取的简称就表示绑定成功。
+
+从 dev.12 或更早版本升级时，如果已有账号提示钥匙串拒绝访问，请在管理菜单选 **7 升级后授权钥匙串访问**，输入对应简称，在 macOS 窗口核对程序并授权。再选 **2 检查连接**。复旦大学电子邮箱显示 `imap: ok`、`smtp: disabled` 属于正常结果。
 
 ## 查信和下载附件
 
@@ -28,9 +38,17 @@ MailAster 让你在 Codex 里查邮件、下载附件、写回复。草稿保存
 
 > 帮我找 my-mail 近 30 天收到的发票邮件。按北京时间的收件月份建文件夹，把附件分别存进去。只有领取链接的邮件单独列出。
 
-附件默认保存在 `~/Downloads/mailaster`。查看邮件或下载附件会保留原来的已读状态。需要改动时，可以接着说“把刚才那封标为已读”或“恢复未读”。
+附件默认保存在 `~/Downloads/mailaster`。单个普通附件上限为 25 MiB。正文里的网盘或超大附件链接需要另行处理，插件不会自动打开这些链接。
+
+如果你给复旦大学电子邮箱取了简称 `campus`，可以这样安排收信任务。
+
+> 用 campus 查找收件箱最近 7 天主题含“材料提交”的邮件，列出已读状态和附件。下载普通附件，保留原来的已读状态。
+
+> 只把刚才确认下载完整的那封邮件标为已读。
 
 ## 修改草稿和确认发送
+
+以下草稿、回复、转发和发送示例仅适用于 QQ、网易 163 和复旦大学云邮箱。
 
 想先给自己写一封，可以把下面的 `me@example.com` 换成自己的邮箱地址。
 
@@ -79,8 +97,8 @@ MailAster 让你在 Codex 里查邮件、下载附件、写回复。草稿保存
 | Codex 里找不到 MailAster | 确认安装器已显示“MailAster 已安装”，退出并重新打开 Codex，再到“插件”中搜索。 |
 | 升级后仍提示没有转发工具 | 在目标项目新建一个空白聊天，询问“MailAster 有没有 forward_email 和 delivery_status”。旧聊天可能还在使用升级前的工具列表。 |
 | 能调用 MailAster，但账号列表为空 | 打开 `管理邮箱.command`，选 **6 列出已绑定邮箱**。如果这里也是空的，选 **1** 绑定自己的邮箱。 |
-| 绑定失败或换码后无法连接 | 检查完整邮箱地址和官网的 IMAP/SMTP 设置。首次绑定失败，从菜单 **1** 重试。已有绑定可用菜单 **3** 换码，再选 **2 检查连接**。收信和发信两项认证都应显示 `ok`，检查时不会寄出邮件。 |
+| 绑定失败或换码后无法连接 | 核对后缀与服务商。首次绑定选 **1**，换码选 **3**，再选 **2 检查连接**。复旦大学电子邮箱只检查收信，其他三种邮箱的收信和发信认证都应显示 `ok`。检查时不会寄出邮件。 |
 
-其他客户端的配置示例、源码构建和测试命令见[维护文档](https://github.com/lc13-JDI/MailAster/blob/main/docs/maintenance.md)。本版为 `0.1.0-dev.12`。[安装包 SHA-256](distribution/SHA256SUMS)
+其他客户端的配置示例、源码构建和测试命令见[维护文档](docs/maintenance.md)。本版为 `0.1.0-dev.13`。[安装包 SHA-256](distribution/SHA256SUMS)
 
 MailAster 基于 [jgalea/mailbox-mcp](https://github.com/jgalea/mailbox-mcp/commit/043fcd256db209e8a4d9667b7daadde6fbfb1d99)，采用 MIT 许可。[LICENSE](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)

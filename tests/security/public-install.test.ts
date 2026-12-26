@@ -5,8 +5,20 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+it("distinguishes the two Fudan services in the installed menu and plugin catalog", () => {
+  const menu = readFileSync("scripts/public-macos/管理邮箱.command", "utf8");
+  expect(menu).toContain("2 复旦大学云邮箱");
+  expect(menu).toContain("4 复旦大学电子邮箱");
+  expect(menu).toMatch(/2\) preset=fudan;;.*3\) preset=163;;.*4\) preset=fudan-mail;;/);
+  expect(menu).toContain('account authorize-upgrade "$alias"');
+  const plugin = JSON.parse(readFileSync("codex-marketplace/plugins/mailaster/.codex-plugin/plugin.json", "utf8"));
+  expect(plugin.interface.longDescription).toContain("@fudan.edu.cn");
+  expect(plugin.interface.longDescription).toContain("标为已读");
+  expect(plugin.interface.longDescription).toContain("暂不支持发信");
+});
+
 it("validates the actual public tarball and the frozen launcher's minimum macOS release", () => {
-  const archive = "distribution/mailaster-0.1.0-dev.12.tgz";
+  const archive = "distribution/mailaster-0.1.0-dev.13.tgz";
   const bytes = readFileSync(archive);
   const digest = createHash("sha256").update(bytes).digest("hex");
   const install = readFileSync("install.command","utf8");

@@ -2,6 +2,7 @@ import { ImapFlow } from "imapflow";
 import nodemailer from "nodemailer";
 import type { ImapAccountConfig } from "../accounts.js";
 import { listedFolder } from "../providers/imap-folders.js";
+import { isIncomingOnly } from "./presets.js";
 
 export interface Credentials { username: string; password: string }
 
@@ -18,6 +19,8 @@ export function imapConnection(config: ImapAccountConfig, creds: Credentials) {
 }
 
 export function smtpConnection(config: ImapAccountConfig, creds: Credentials) {
+  if (isIncomingOnly(config)) return undefined;
+  if (!config.smtpHost || !config.smtpPort) throw new Error("Missing SMTP settings for this mailbox.");
   return nodemailer.createTransport({
     host: config.smtpHost, port: config.smtpPort, secure: config.smtpPort === 465,
     requireTLS: true, tls: { rejectUnauthorized: true }, auth: { user: creds.username, pass: creds.password },
@@ -30,6 +33,10 @@ export function connectionFailure(err: unknown): string {
   if (/CERT|TLS|SELF_SIGNED|ISSUER|ALTNAME/i.test(e.code ?? "") || /certificate/i.test(e.message ?? "")) return "TLS certificate check failed";
   if (e.authenticationFailed || e.code === "EAUTH") return "authentication rejected";
   return "connection or protocol failed";
+}
+
+export function probeSucceeded(config: ImapAccountConfig, status: { imap: string; smtp: string }): boolean {
+  return status.imap === "ok" && status.smtp === (isIncomingOnly(config) ? "disabled" : "ok");
 }
 
 export async function probe(config: ImapAccountConfig, creds: Credentials) {
@@ -47,7 +54,7 @@ export async function probe(config: ImapAccountConfig, creds: Credentials) {
           const listed = await imap.list();
           const roles = new Set(listed.filter(f => f.specialUse && !f.flags?.has("\\Noselect")).map(f => f.specialUse!));
           const unresolved: string[] = [];
-          for (const role of ["\\Drafts", "\\Sent", "\\Trash"]) {
+          for (const role of isIncomingOnly(config) ? [] : ["\\Drafts", "\\Sent", "\\Trash"]) {
             const match = listedFolder(listed, role);
             if (match.status === "found") roles.add(role);
             else {
@@ -63,6 +70,7 @@ export async function probe(config: ImapAccountConfig, creds: Credentials) {
       finally { imap.close(); }
     })(),
     (async () => {
+      if (!smtp) return "disabled";
       try { await smtp.verify(); return "ok"; }
       catch (err) { return connectionFailure(err); }
       finally { smtp.close(); }
