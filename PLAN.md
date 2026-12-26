@@ -177,3 +177,5 @@
 - [x] S8 `node scripts/build-local-release.mjs reuse` 首次返回 2。隔离重建的 worker 与本机候选逐字节相同。本人签名后再次执行 `reuse` 通过。保留原启动器登记，单独固定支持四种预设的第二代启动器。签名包 SHA-256 为 `a1aa1ae57cf2203ca682af4f0a91b65201242c4e71b1fbe0f39853e986bceb17`。
 - [x] S8 用 `scripts/verify-local-install.mjs --codex` 对比 dev.12 → dev.13，用 `scripts/verify-codex-plugin.mjs --install` 验证独立安装、临时项目、插件重连、合成账号的收信权限及卸载保留配置。均通过。
 - [x] S8 经 `./install.command` 用同一份签名包升级。安装记录 22 项摘要一致，原配置目录、原绑定和投递回执保留。复旦电子邮箱现有绑定接入日常插件后，项目内外各用一个新的临时 Codex 会话验证，均为一个 dev.13 服务、16 个工具。通过日常插件实测 `list_accounts`、`check_account` 和 `list_labels`，IMAP 与文件夹检查通过，SMTP 为 `disabled`。未用新版额外修改实信。
+- [x] S8 按绑定分别运行 `account authorize-upgrade` 后用 `--check-only` 静默复查。复旦电子邮箱通过。另有旧绑定单次访问成功，但静默复查仍需授权，保留原绑定并停止重试。授权指南已补充按别名区分同名窗口和按需保留后台访问的步骤。
+- [ ] [PR #2 首次云端检查](https://github.com/lc13-JDI/MailAster/actions/runs/51897851838)未获分配运行环境，未执行构建或测试。待 GitHub Actions 恢复后复跑。
