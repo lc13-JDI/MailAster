@@ -1,0 +1,36 @@
+name: 报告故障
+description: 记录复现步骤、实际表现和预期结果
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **这里的内容会公开。** 请先搜索已有问题。只用合成示例，省略真实账号、邮件内容、附件、截图、日志原件和个人路径。不要公开密码、授权码或敏感漏洞细节。
+        如果投递结果未知，请先核对回执，不要为复现问题重复发信。
+  - type: input
+    id: environment
+    attributes:
+      label: 版本和环境
+      description: 填写已知的 MailAster 版本、操作系统、客户端和邮箱类型即可。
+      placeholder: "例如 dev.13、macOS、Codex、复旦大学云邮箱"
+  - type: textarea
+    id: steps
+    attributes:
+      label: 如何遇到这个问题
+      description: 写出最少的操作步骤和出现频率。暂时无法稳定复现时，描述当时正在做什么。
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际发生了什么
+      description: 说明问题影响和可公开的提示文字。涉及投递时，区分服务器接受、已发送归档和实际收到。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 怎样才算修好
+      description: 写出相同条件下应当看到的结果。
+    validations:
+      required: true

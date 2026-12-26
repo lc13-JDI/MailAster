@@ -99,6 +99,10 @@ MailAster 让你在 Codex 里按文件夹、日期、发件人或主题查信，
 | 能调用 MailAster，但账号列表为空 | 打开 `管理邮箱.command`，选 **6 列出已绑定邮箱**。如果这里也是空的，选 **1** 绑定自己的邮箱。 |
 | 绑定失败或换码后无法连接 | 核对后缀与服务商。首次绑定选 **1**，换码选 **3**，再选 **2 检查连接**。复旦大学电子邮箱只检查收信，其他三种邮箱的收信和发信认证都应显示 `ok`。检查时不会寄出邮件。 |
 
+## 反馈与维护
+
+在 [Issues](https://github.com/lc13-JDI/MailAster/issues) 搜索已有问题，或[报告故障、提出建议](https://github.com/lc13-JDI/MailAster/issues/new/choose)。反馈会公开，请用虚构示例，省略真实地址、邮件、截图、附件、日志和凭据。
+
 其他客户端的配置示例、源码构建和测试命令见[维护文档](docs/maintenance.md)。本版为 `0.1.0-dev.13`。[安装包 SHA-256](distribution/SHA256SUMS)
 
 MailAster 基于 [jgalea/mailbox-mcp](https://github.com/jgalea/mailbox-mcp/commit/043fcd256db209e8a4d9667b7daadde6fbfb1d99)，采用 MIT 许可。[LICENSE](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)
