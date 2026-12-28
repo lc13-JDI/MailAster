@@ -79,6 +79,7 @@ export function createToolSession(factory = createProvider) {
       try {
         const items: PendingSend[] = [];
         const result = await handleToolCall(name, args, {
+          signal,
           accountManager: manager,
           getProvider,
           onPrepared: (item) => items.push(item),

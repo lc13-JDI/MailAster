@@ -3,7 +3,8 @@ import { closeSync, constants, openSync, readSync, unlinkSync, writeSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exactKeys, type PickedFile } from "./review-edits.js";
-import { guessMimeType, MAX_ATTACHMENT_BYTES, MAX_TOTAL_ATTACHMENT_BYTES } from "./security/attachment-loader.js";
+import { MAX_COMPOSE_BYTES, DEFAULT_SEND_BYTES } from "./security/attachment-limits.js";
+import { guessMimeType } from "./security/attachment-loader.js";
 import { stripInvisibleChars } from "./security/sanitize.js";
 
 // Keep each private component call small enough for a stdio bridge.
@@ -13,8 +14,8 @@ export const dropSchema = {
   properties: {
     name: { type: "string", minLength: 1, maxLength: 255 },
     ref: { type: "string", pattern: "^drop-[0-9a-f]{32}$" },
-    size: { type: "integer", minimum: 1, maximum: MAX_ATTACHMENT_BYTES },
-    offset: { type: "integer", minimum: 0, maximum: MAX_ATTACHMENT_BYTES },
+    size: { type: "integer", minimum: 1, maximum: MAX_COMPOSE_BYTES },
+    offset: { type: "integer", minimum: 0, maximum: MAX_COMPOSE_BYTES },
     bytes: { type: "string", maxLength: (dropBytes / 3) * 4 },
   },
   required: ["name", "ref", "size", "offset", "bytes"],
@@ -42,7 +43,10 @@ export class ReviewDrop {
   private end = 0;
   private partial?: PartialFile;
   private closed = false;
-  constructor(private readonly pages: number) {}
+  constructor(
+    private readonly pages: number,
+    private readonly limit = DEFAULT_SEND_BYTES,
+  ) {}
   interrupt() {
     this.partial = undefined;
   }
@@ -87,7 +91,7 @@ export class ReviewDrop {
       typeof size !== "number" ||
       !Number.isSafeInteger(size) ||
       size <= 0 ||
-      size > MAX_ATTACHMENT_BYTES ||
+      size > this.limit ||
       typeof offset !== "number" ||
       !Number.isSafeInteger(offset) ||
       offset < 0 ||
@@ -101,8 +105,7 @@ export class ReviewDrop {
       throw Error("Incomplete chunk");
     if (offset === 0) {
       // Bound temporary storage even when files are removed and re-added.
-      if (this.end + size > (this.pages + 1) * MAX_TOTAL_ATTACHMENT_BYTES || this.partial?.ref === ref)
-        throw Error("Upload limit");
+      if (this.end + size > (this.pages + 1) * this.limit || this.partial?.ref === ref) throw Error("Upload limit");
       this.partial = { id, name, ref, size, received: 0, digest: createHash("sha256") };
     }
     const f = this.partial;

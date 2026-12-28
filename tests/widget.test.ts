@@ -220,7 +220,7 @@ it("pages through drafts and handles a structured-only single receipt before sen
   expect(rest.edits.map((p: any) => p.files)).toEqual([[0], [0]]);
 });
 
-function startMail(age = 0) {
+function startMail(age = 0, limits?: { attachmentBytes: number; fallback: boolean }) {
   vi.useFakeTimers();
   const view = startProbe(false, "mail");
   const pages = ["01234567", "abcdef01", "12345678"].map((id, i) => ({
@@ -236,6 +236,7 @@ function startMail(age = 0) {
     pages,
     token: "once",
     dropBytes: 98304,
+    limits,
     canPick: true,
     renewals: ["next", "later"],
     expires: Date.now() + 300000 - age,
@@ -409,4 +410,15 @@ it("does not include interrupted drops and preserves the picker fallback", async
   expect(v.status.textContent).toContain("未添加");
   zone().onclick({ isTrusted: true });
   expect(v.calls()[1].params.arguments.action).toBe("pick");
+});
+
+it("shows the current account limit and directs oversized drops to webmail", async () => {
+  const view = startMail(0,{attachmentBytes:50*1024*1024,fallback:false});
+  view.click("逐封审阅 ›");
+  expect(view.find("仅本封 · 合计 ≤ 50 MiB")).toBeDefined();
+  const zone = view.elements.find((el)=>el.className==="drop");
+  await zone.ondrop({isTrusted:true,preventDefault(){},stopPropagation(){},dataTransfer:{files:[{name:"file",size:50*1024*1024+1}],items:[]}});
+  expect(view.status.textContent).toContain("50 MiB");
+  expect(view.status.textContent).toContain("超大附件");
+  expect(view.calls()).toHaveLength(0);
 });

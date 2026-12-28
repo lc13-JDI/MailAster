@@ -149,7 +149,7 @@ export function buildRawMimeMessage(opts: BuildMimeOptions): Buffer {
   const boundary = `----=_Part_${randomBytes(12).toString("hex")}`;
   headers.push(`Content-Type: multipart/mixed; boundary="${boundary}"`);
 
-  const parts: string[] = [];
+  const parts: (string | Buffer)[] = [];
   parts.push(`--${boundary}`);
   if (alternative.length) parts.push(...alternative);
   else if (opts.html && Buffer.byteLength(opts.body) > 990) {
@@ -170,11 +170,29 @@ export function buildRawMimeMessage(opts: BuildMimeOptions): Buffer {
     }
     parts.push(`Content-Disposition: ${att.cid ? "inline" : "attachment"}; ${filenameParameter("filename", safeName)}`);
     parts.push("");
-    parts.push(base64Wrap(att.data));
+    parts.push(att.data);
   }
   parts.push(`--${boundary}--`);
   parts.push("");
 
-  const raw = `${headers.join("\r\n")}\r\n\r\n${parts.join("\r\n")}`;
-  return Buffer.from(raw, "utf-8");
+  // Large binary parts go straight into their final offsets. Avoid retaining
+  // a separate Base64 string and an array of almost a million lines per file.
+  const prefix = headers.join("\r\n") + "\r\n\r\n";
+  let length = Buffer.byteLength(prefix) + (parts.length - 1) * 2;
+  for (const part of parts) {
+    if (typeof part === "string") length += Buffer.byteLength(part);
+    else if (part.length) length += Math.ceil(part.length / 3) * 4 + 2 * (Math.ceil(part.length / 57) - 1);
+  }
+  const raw = Buffer.alloc(length);
+  let pos = raw.write(prefix);
+  for (const [index, part] of parts.entries()) {
+    if (index) pos += raw.write("\r\n", pos);
+    if (typeof part === "string") pos += raw.write(part, pos);
+    else for (let start = 0; start < part.length; start += 57) {
+      if (start) pos += raw.write("\r\n", pos);
+      pos += raw.write(part.toString("base64", start, start + 57), pos, "ascii");
+    }
+  }
+  if (pos !== length) throw Error("Incomplete MIME message.");
+  return raw;
 }

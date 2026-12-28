@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { composeReviewed, fudanQuote, isFudan, previousReply, senderName, webReplySubject } from "../fudan-web.js";
 import { quoteMessage, sourceFiles } from "../conversation.js";
 import { registerTool, lookupAccount, type ToolContext, type ToolResult } from "./registry.js";
+import { sendLimits, type SendLimits } from "../security/attachment-limits.js";
 import { loadAttachments } from "../security/attachment-loader.js";
 import { checkOutgoing, DEFAULT_DAILY_SEND_LIMIT } from "../security/send-guard.js";
 import { sendsInLastDay } from "../sendlog.js";
@@ -51,6 +52,7 @@ export interface OutgoingArgs {
 }
 
 export interface OutgoingGate {
+  limits: SendLimits;
   provider: MailProvider;
   onPrepared?: ToolContext["onPrepared"];
   accountManager?: ToolContext["accountManager"];
@@ -86,7 +88,8 @@ export async function gateOutgoing(args: Record<string, unknown>, ctx: ToolConte
     draftOnly: out.draftOnly || draftsOnly,
   });
   if (error) return refuse(error);
-  if (out.draftOnly || draftsOnly) return { provider, draftsOnly };
+  const limits = await provider.outgoingLimits?.() ?? sendLimits(config?.provider === "imap" ? config.preset : undefined);
+  if (out.draftOnly || draftsOnly) return { provider, draftsOnly, limits };
 
   const taint = config?.untrustedReadLock ? isTainted(out.account) : undefined;
   if (taint && config?.untrustedReadLock === "refuse") {
@@ -97,7 +100,7 @@ export async function gateOutgoing(args: Record<string, unknown>, ctx: ToolConte
     : { accountEmail: config?.email };
   const rateLimitError = checkSendLimit(out.account);
   if (rateLimitError) return refuse(rateLimitError);
-  return { provider, draftsOnly, ...identity, configDigest: config && createHash("sha256").update(JSON.stringify(config)).digest("hex"), onPrepared: ctx.onPrepared, accountManager: ctx.accountManager, queueReason: taint ? "untrusted-read" : "approval",
+  return { provider, draftsOnly, limits, ...identity, configDigest: config && createHash("sha256").update(JSON.stringify(config)).digest("hex"), onPrepared: ctx.onPrepared, accountManager: ctx.accountManager, queueReason: taint ? "untrusted-read" : "approval",
     taintedBy: taint ? `${taint.sender} via ${taint.tool}` : undefined };
 }
 
@@ -112,7 +115,7 @@ export function attachmentSpecs(paths: string[], loaded: Attachment[] | undefine
 // Only the current chat receives a live review handle.
 export function queueOutgoing(gate: OutgoingGate, spec: Omit<PendingSend, "id" | "createdAt" | "reason" | "taintedBy">): ToolResult {
   if (gate.imapAliases && gate.accountEmail) imapSender(gate.accountEmail, gate.imapAliases, spec.from);
-  const pending = queueSend({ ...spec, configDigest:gate.configDigest, accountEmail: gate.accountEmail, accountId: gate.accountId, from: senderName(gate.accountManager?.getAccount(spec.account), spec.from) ?? gate.accountEmail, reason: gate.queueReason ?? "approval", taintedBy: gate.taintedBy });
+  const pending = queueSend({ ...spec, sendLimits:gate.limits, configDigest:gate.configDigest, accountEmail: gate.accountEmail, accountId: gate.accountId, from: senderName(gate.accountManager?.getAccount(spec.account), spec.from) ?? gate.accountEmail, reason: gate.queueReason ?? "approval", taintedBy: gate.taintedBy });
   gate.onPrepared?.(pending);
   const why = gate.queueReason === "untrusted-read"
     ? `This session read mail from ${gate.taintedBy}, an address account "${spec.account}" has never written to, so sends are held for the user's approval (untrustedReadLock).`
@@ -163,7 +166,7 @@ const attachmentsSchema = {
   type: "array",
   items: { type: "string" },
   description:
-    "Optional list of local file paths to attach. Each path must point to a regular file under 25 MB; total per message is also capped at 25 MB.",
+    "Optional list of local file paths to attach. Use regular files within the current sending account’s total attachment budget.",
 };
 
 const fromSchema = {
@@ -211,7 +214,7 @@ async function prepareMessages(args: Record<string, unknown>, ctx: ToolContext) 
     const subject = stripFencing(m.subject);
     const body = stripFencing(m.body);
     const paths = m.attachments ?? [];
-    const loaded = loadAttachments(paths) ?? [];
+    const loaded = loadAttachments(paths, gate.limits.attachmentBytes) ?? [];
     if (loaded.some((f) => /\.eml$/i.test(f.filename) || f.mimeType === "message/rfc822"))
       throw Error("Original email files cannot be attached to individual mail.");
     checkPrivateCopy(plan.to, [subject, body, ...loaded.flatMap((f) => [f.filename, f.data])]);
@@ -285,7 +288,7 @@ registerTool(
     const gate = await gateOutgoing(args, ctx, { account, recipients: [...to, ...cc, ...bcc] });
     if (isRefusal(gate)) return gate;
     const attachmentPaths = strings(args.attachments);
-    const attachments = loadAttachments(attachmentPaths);
+    const attachments = loadAttachments(attachmentPaths, gate.limits.attachmentBytes);
     const subject = stripFencing(args.subject as string);
     const body = stripFencing(args.body as string);
     const from = senderName(lookupAccount(ctx, account), args.from as string | undefined);
@@ -355,7 +358,7 @@ registerTool(
     if (isRefusal(gate)) return gate;
     if (targets.to.length + finalCc.length + finalBcc.length === 0) return refuse("No external reply recipients remain. Specify a recipient.");
     const attachmentPaths = strings(args.attachments);
-    const attachments = loadAttachments(attachmentPaths);
+    const attachments = loadAttachments(attachmentPaths, gate.limits.attachmentBytes);
     let body = stripFencing(args.body as string);
     const from = senderName(config, args.from as string | undefined);
     const html = args.html as boolean | undefined;
@@ -425,7 +428,7 @@ registerTool(
     const gate = await gateOutgoing(args, ctx, { account, recipients: to, isForward: true });
     if (isRefusal(gate)) return gate;
     const attachmentPaths = strings(args.attachments);
-    const attachments = loadAttachments(attachmentPaths);
+    const attachments = loadAttachments(attachmentPaths, gate.limits.attachmentBytes);
     const message = args.message ? stripFencing(args.message as string) : undefined;
     const from = senderName(lookupAccount(ctx, account), args.from as string | undefined);
     const html = args.html as boolean | undefined;
@@ -439,7 +442,7 @@ registerTool(
     if (plan.individual && original.attachments.some(a=>a.mimeType==="message/rfc822" || /\.eml$/i.test(a.filename))) {
       return refuse("An attached original email can contain private routing headers. Prepare a clean copy for individual delivery.");
     }
-    const originals = await sourceFiles(gate.provider,original,attachments?.reduce((n,a)=>n+a.data.length,0));
+    const originals = await sourceFiles(gate.provider,original,attachments?.reduce((n,a)=>n+a.data.length,0),gate.limits.attachmentBytes);
     const all = [...(attachments ?? []),...originals.files];
     const originalSubject = stripFencing(original.subject);
     const subject = native && !/^\s*fwd?\s*:/i.test(originalSubject) ? "Fw:" + originalSubject : ensureForwardPrefix(originalSubject);
@@ -487,7 +490,7 @@ registerTool(
     const bcc = strings(args.bcc);
     const gate = await gateOutgoing(args, ctx, { account, recipients: [...to, ...cc, ...bcc], draftOnly: true });
     if (isRefusal(gate)) return gate;
-    const attachments = loadAttachments(args.attachments as string[] | undefined);
+    const attachments = loadAttachments(args.attachments as string[] | undefined, gate.limits.attachmentBytes);
     const id = await gate.provider.createDraft(to, stripFencing(args.subject as string), stripFencing(args.body as string), {
       from: senderName(lookupAccount(ctx, account), args.from as string | undefined),
       cc: cc.length ? cc : undefined, bcc: bcc.length ? bcc : undefined,

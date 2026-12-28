@@ -4,12 +4,19 @@
 
 ## 当前检查点
 
-### dev.16 候选版 · [#9 分页审阅](https://github.com/lc13-JDI/MailAster/issues/9) · [PR #10](https://github.com/lc13-JDI/MailAster/pull/10)
+### dev.17 源码 · [#7 下载](https://github.com/lc13-JDI/MailAster/issues/7) · [#11 发信额度](https://github.com/lc13-JDI/MailAster/issues/11) · [PR #10](https://github.com/lc13-JDI/MailAster/pull/10)
+
+- [x] **S3**　四种预设的普通附件改用流式下载。合成 Base64 数据在 96 MiB 的 V8 老生代上限下生成 500 MiB 文件，逐字节摘要一致。多 1 字节时拒绝，临时目录无残留。覆盖跨块解码、截断、取消、重复文件、同名冲突与已读标记。未从真实邮箱下载 500 MiB 邮件。
+- [x] **S5、S5a、S6**　只读查询发信预设的 SMTP SIZE。复旦云和 QQ 返回 70 MiB 的整封限制，本次普通附件额度分别为 50 和 51 MiB。163 未返回大小，按暂用的 25 MiB 显示。两种上限的合成 MIME 均在整封限制内，超限不会提交。未对外发送大附件。仅收信预设权限不变。
+- [x] **构建与回归**　macOS arm64、Node 22.23.1，执行 `npm ci --ignore-scripts --offline --no-audit --no-fund`、`npm run build`、`MAILASTER_TEST_LARGE=1 npm test -- --reporter=dot`。70 个文件、906 项通过。回环测试使用本机隔离 IMAP/SMTP 服务。
+- [x] **S8**　`node scripts/pack-local.mjs` 独立构建的 worker 摘要与 `node scripts/build-local-release.mjs reuse` 的输出一致。通过 `node scripts/verify-local-install.mjs --codex` 的隔离升级、16 个工具、重连与卸载保留账号元数据。公开安装包仍为 dev.13。发布者签名用于本机升级，公开发行单独处理。
+
+### dev.16 测试版 · [#9 分页审阅](https://github.com/lc13-JDI/MailAster/issues/9) · [PR #10](https://github.com/lc13-JDI/MailAster/pull/10)
 
 - [x] **S5、S5a、S6**　支持将多个文件拖入当前邮件。离线浏览器在 760 像素浅色和 328 像素深色窗口验证拖入、分块接收、翻页、移除与恢复。回环 IMAP/SMTP 逐字节核对第二封的两个附件，第一封无附件。覆盖无效文件、传输中断、跨页引用、超时恢复及取消释放。
 - [x] **构建与回归**　macOS arm64、Node 22.23.1，执行 `npm ci --ignore-scripts --offline --no-audit --no-fund`、`npm run build`、`npm test -- --reporter=dot`，68 个文件、882 项通过。
 - [x] **S8 隔离安装**　`node scripts/pack-local.mjs` 独立打包与发布构建的 worker 摘要一致。`node scripts/verify-local-install.mjs --codex` 验证从 dev.13 升级至 dev.16、16 个工具、重连和卸载保留元数据。
-- [ ] **签名与真人验收**　`node scripts/build-local-release.mjs reuse` 返回 2。待本人签署 dev.16 后，在 Codex 中一并验证 Finder 拖入、点击选件、取消零投递、超时恢复、排除已提交项和简短回执。日常插件及公开安装包仍为 dev.13。
+- [x] **桌面验收**　本人签名后复用签名成功，隔离升级与两次绑定核对通过。Codex 实机审阅三封，回执显示第二封获服务器接受，其他两封已取消。已恢复项目原配置并核对日常插件和四个绑定。超时恢复和系统选件的所有分支未逐一实机核实。
 
 ### dev.15 测试版
 
@@ -48,7 +55,6 @@
 - [#4](https://github.com/lc13-JDI/MailAster/issues/4)　S5、S6 核对复旦云邮箱网页版归档的收件人显示名及收件端结果。
 - [#5](https://github.com/lc13-JDI/MailAster/issues/5)　恢复云端检查，单独核实 Linux 测试结果。
 - [#6](https://github.com/lc13-JDI/MailAster/issues/6)　S8 在第二台受支持的 Mac 上验证首次安装和绑定。其他客户端仅提供配置示例，Windows 和 Intel Mac 未做实机验收。
-- [#7](https://github.com/lc13-JDI/MailAster/issues/7)　S3 评估普通附件下载上限。日常版仍为 25 MiB。
 
 ## 历史验收摘要
 

@@ -32,17 +32,17 @@ export function parseEdit(s: PendingSend, raw: Record<string, unknown>, picks: M
     if (!file || (s.batch && (/\.eml$/i.test(file.name) || file.mimeType === "message/rfc822")))
       throw Error("Unavailable attachment");
     total += file.size;
-    if (total > MAX_TOTAL_ATTACHMENT_BYTES) throw Error("Attachments exceed limit");
+    if (total > (s.sendLimits?.attachmentBytes ?? MAX_TOTAL_ATTACHMENT_BYTES)) throw Error("Attachments exceed limit");
     return index ? (ref as number) : file;
   });
   if (s.attachments.some((a, i) => a.cid && !files.includes(i))) throw Error("Keep inline images");
   return { subject: raw.subject, body: raw.body, files };
 }
 
-export function checkedLocalFile(file: ReviewAttachment): Attachment {
+export function checkedLocalFile(file: ReviewAttachment, limit?: number): Attachment {
   const loaded = file.readDrop
     ? { filename: file.name, mimeType: file.mimeType ?? "application/octet-stream", data: file.readDrop() }
-    : loadAttachmentFromPath(file.path);
+    : loadAttachmentFromPath(file.path, limit);
   if (loaded.filename !== file.name || loaded.data.length !== file.size || sha256(loaded.data) !== file.sha256)
     throw Error("Attachment changed since review");
   return loaded;
@@ -54,7 +54,7 @@ export function preflightFiles(s: PendingSend, edit: ReviewedEdit, recipients: s
     if (!file.path && !file.readDrop) continue; // Draft and forwarded MIME parts are verified by the provider.
     const key = JSON.stringify([file.path, file.sha256, file.name, file.size]);
     if (checked.has(key)) continue;
-    const loaded = checkedLocalFile(file);
+    const loaded = checkedLocalFile(file, s.sendLimits?.attachmentBytes);
     if (s.batch) checkPrivateCopy(recipients, [file.name, loaded.data]);
     checked.add(key);
   }

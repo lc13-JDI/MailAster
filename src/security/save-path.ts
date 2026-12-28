@@ -1,3 +1,4 @@
+import { MAX_DOWNLOAD_BYTES } from "./attachment-limits.js";
 import { resolve, dirname, join, basename, sep, isAbsolute } from "node:path";
 import { closeSync, constants, existsSync, fchmodSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, realpathSync, statSync, unlinkSync, writeSync, fsyncSync, linkSync, readSync, rmdirSync } from "node:fs";
 import { randomUUID, createHash } from "node:crypto";
@@ -188,7 +189,7 @@ export function attachmentDestination(dir?: string): string {
   return validateSavePath(dir ?? (root || DEFAULT_DOWNLOAD_DIR), root ? [root] : ALLOWED_BASE_DIRS);
 }
 
-export function saveAttachment(dir: string, filename: string, data: Buffer, identity: string[]) {
+function stageAttachment(dir: string, filename: string, identity: string[]) {
   validateAttachmentPath(filename);
   const root = attachmentDestination(dir);
   const key = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
@@ -205,78 +206,123 @@ export function saveAttachment(dir: string, filename: string, data: Buffer, iden
     throw new Error("Attachment directory changed or is a symlink.");
   }
 
-  const previous = currentDirOrHome();
   const stage = ".mailaster-" + randomUUID() + ".part";
-  process.chdir(finalDir);
-  let fd: number | undefined;
+  const directory = lstatSync(finalDir);
+  function pinned<T>(run: () => T) {
+    const previous = currentDirOrHome();
+    process.chdir(finalDir);
+    try {
+      const here = statSync(".");
+      if (here.dev !== directory.dev || here.ino !== directory.ino ||
+          realpathSync.native(".") !== finalDir || realpathSync.native(finalDir) !== finalDir) {
+        throw Error("Attachment directory moved while saving.");
+      }
+      return run();
+    } finally { process.chdir(previous); }
+  }
+
+  // Never keep process.cwd() changed across a network await. Between the
+  // synchronous open and publication steps we write only to the original fd.
+  function removeEmptyDirectory() {
+    if (complete || !createdDir) return;
+    try {
+      const current = lstatSync(finalDir);
+      if (current.dev === directory.dev && current.ino === directory.ino) rmdirSync(finalDir);
+    } catch { /* another writer or a published file is present */ }
+  }
   let complete = false;
-  let published = false;
+  let fd: number;
   try {
-    const checkDir = () => {
-      if (realpathSync.native(".") !== finalDir || realpathSync.native(finalDir) !== finalDir) {
-        throw new Error("Attachment directory moved while saving.");
-      }
-    };
-    checkDir();
-    fd = openSync(stage, "wx", 0o600);
-    let offset = 0;
-    while (offset < data.length) {
-      const written = writeSync(fd, data, offset, data.length - offset);
-      if (!written) throw new Error("Incomplete attachment write.");
-      offset += written;
+    fd = pinned(() => openSync(stage, "wx+", 0o600));
+  } catch (error) {
+    removeEmptyDirectory();
+    throw error;
+  }
+  let size = 0;
+  let published = false;
+  const owned = (name: string) => {
+    const file = lstatSync(name, { throwIfNoEntry: false });
+    const staged = fstatSync(fd);
+    return file?.dev === staged.dev && file.ino === staged.ino;
+  };
+  function write(data: Buffer) {
+    if (size + data.length > MAX_DOWNLOAD_BYTES) throw Error("Attachment exceeds the 500 MiB limit.");
+    for (let offset = 0; offset < data.length;) {
+      const n = writeSync(fd, data, offset, data.length - offset);
+      if (!n) throw Error("Incomplete attachment write.");
+      offset += n;
     }
+    size += data.length;
+  }
+  function finish() {
     fsyncSync(fd);
-    checkDir();
-    let status: "exists" | "downloaded" = "downloaded";
-    try {
-      // Linking the fully written inode publishes it atomically, with no replacement.
-      linkSync(stage, filename);
-      published = true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      status = "exists";
-    }
-    const path = join(finalDir, filename);
-    const node = lstatSync(filename);
-    if (node.isSymbolicLink()) throw new Error("Attachment destination is a symlink.");
-    if (!node.isFile() || node.size !== data.length) throw new Error(`Another file already occupies ${path}.`);
-    if (status === "exists") {
-      const existing = openSync(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    return pinned(() => {
+      if (!owned(stage) || fstatSync(fd).size !== size) throw Error("Attachment changed during download.");
       try {
-        const stat = fstatSync(existing);
-        if (stat.dev !== node.dev || stat.ino !== node.ino || !stat.isFile()) throw new Error("Attachment changed while checking it.");
-        const chunk = Buffer.allocUnsafe(Math.min(data.length, 65536));
-        for (let start = 0; start < data.length;) {
-          const n = readSync(existing, chunk, 0, Math.min(chunk.length, data.length - start), start);
-          if (!n || !chunk.subarray(0, n).equals(data.subarray(start, start + n))) throw new Error(`Another file already occupies ${path}.`);
-          start += n;
-        }
-      } finally { closeSync(existing); }
-    } else {
-      const staged = fstatSync(fd);
-      if (staged.dev !== node.dev || staged.ino !== node.ino) throw new Error("Attachment changed during publication.");
-    }
-    checkDir();
-    const final = lstatSync(path);
-    if (node.dev !== final.dev || node.ino !== final.ino || final.size !== data.length) throw new Error("Saved attachment changed.");
-    complete = true;
-    return { status, path, filename, size: data.length };
-  } finally {
-    try {
-      if (fd !== undefined) {
+        linkSync(stage, filename);
+        published = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+      const path = join(finalDir, filename);
+      const node = lstatSync(filename);
+      if (node.isSymbolicLink()) throw Error("Attachment destination is a symlink.");
+      if (!node.isFile() || node.size !== size) throw Error(`Another file already occupies ${path}.`);
+      if (published) {
+        if (!owned(filename)) throw Error("Attachment changed during publication.");
+      } else {
+        const existing = openSync(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
         try {
-          const staged = fstatSync(fd);
-          for (const name of published && !complete ? [filename, stage] : [stage]) {
-            const current = lstatSync(name, { throwIfNoEntry: false });
-            if (current?.dev === staged.dev && current.ino === staged.ino) unlinkSync(name);
+          const stat = fstatSync(existing);
+          if (stat.dev !== node.dev || stat.ino !== node.ino || !stat.isFile()) throw Error("Attachment changed while checking it.");
+          const a = Buffer.allocUnsafe(Math.min(size, 65536)), b = Buffer.allocUnsafe(a.length);
+          for (let pos = 0; pos < size;) {
+            const n = readSync(existing, a, 0, Math.min(size - pos, a.length), pos);
+            if (!n || readSync(fd, b, 0, n, pos) !== n || !a.subarray(0,n).equals(b.subarray(0,n)))
+              throw Error(`Another file already occupies ${path}.`);
+            pos += n;
           }
-        } finally { closeSync(fd); }
+        } finally { closeSync(existing); }
       }
+      const final = lstatSync(path);
+      if (realpathSync.native(finalDir) !== finalDir || final.dev !== node.dev || final.ino !== node.ino || final.size !== size)
+        throw Error("Saved attachment changed.");
+      complete = true;
+      return {status: published ? "downloaded" as const : "exists" as const, path, filename, size};
+    });
+  }
+  function close() {
+    try {
+      pinned(() => {
+        if (published && !complete && owned(filename)) unlinkSync(filename);
+        if (owned(stage)) unlinkSync(stage);
+      });
     } finally {
-      process.chdir(previous);
-      if (!complete && createdDir) {
-        try { rmdirSync(finalDir); } catch { /* another writer or a published file is present */ }
-      }
+      closeSync(fd);
+      removeEmptyDirectory();
     }
   }
+  return {write,finish,close};
+}
+
+export function saveAttachment(dir: string, filename: string, data: Buffer, identity: string[]) {
+  const stage = stageAttachment(dir, filename, identity);
+  try {
+    stage.write(data);
+    return stage.finish();
+  } finally { stage.close(); }
+}
+
+export async function saveAttachmentStream(dir: string, filename: string, chunks: AsyncIterable<Buffer> | Iterable<Buffer>,
+    identity: string[], signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const stage = stageAttachment(dir, filename, identity);
+  try {
+    for await (const chunk of chunks) {
+      signal?.throwIfAborted();
+      stage.write(chunk);
+    }
+    signal?.throwIfAborted();
+    return stage.finish();
+  } finally { stage.close(); }
 }

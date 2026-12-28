@@ -14,6 +14,7 @@ import { isTainted } from "./security/taint.js";
 import { DEFAULT_DAILY_SEND_LIMIT } from "./security/send-guard.js";
 import { activeProfile, type ToolResult } from "./tools/registry.js";
 
+import { AttachmentLimitError } from "./security/attachment-limits.js";
 import { preflightFiles, type ReviewedEdit } from "./review-edits.js";
 export { desktopHost } from "./review-host.js";
 
@@ -188,6 +189,7 @@ export class ChatReviews {
     const list = head.recipientFile;
     let started = false;
     let stopped = false;
+    let sizeWarning = "";
     try {
       const config = signature();
       const settings = JSON.parse(config);
@@ -277,14 +279,15 @@ export class ChatReviews {
         step.continueReview = true;
         this.reserved.add(id);
       }
-    } catch {
-      if (!started) return reply("审阅未完成或内容已变化。本次没有新增投递，请核对原回执。");
+    } catch (error) {
+      if (error instanceof AttachmentLimitError) sizeWarning = error.message + "\n";
+      else if (!started) return reply("审阅未完成或内容已变化。本次没有新增投递，请核对原回执。");
       stopped = true;
     } finally {
       if (!step?.continueReview) cancelRemaining(frozen);
       this.running.delete(id);
       signal.removeEventListener("abort", abort);
     }
-    return reply((stopped ? "后续投递已停止，勿自动重发。\n" : "") + "审阅编号 " + id + "\n" + report(id));
+    return reply(sizeWarning + (stopped ? "后续投递已停止，勿自动重发。\n" : "") + "审阅编号 " + id + "\n" + report(id));
   }
 }

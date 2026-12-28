@@ -509,3 +509,37 @@ it("preserves privacy checks for every original address even after removing a co
   expect(submit).toHaveBeenCalledTimes(1);
   cards.close();
 });
+
+it("shows the provider budget, blocks oversized paths and enforces the final wire size before SMTP", async () => {
+  const limits = { attachmentBytes: 12, messageBytes: 5000, fallback: false };
+  const provider = { outgoingLimits: async () => limits, submitPrepared: submit } as unknown as MailProvider;
+  const s = createToolSession(async () => provider);
+  const outside = mkdtempSync("临时文件_限额_");
+  const file = join(outside, "sample.txt");
+  const cards = new CardSession(() => true, 0, async () => resolve(file));
+  try {
+    writeFileSync(file, "1234567890123");
+    const single = { ...args, to: [to[0]], attachments: [file] };
+    const refused = await s.call("send_email", single, cards);
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toContain("超大附件");
+    writeFileSync(file, "123456789012");
+    const prepared = (await s.call("send_email", single, cards)) as any;
+    const r = prepared._meta.review;
+    expect(r.limits).toEqual(limits);
+    const signal = new AbortController().signal;
+    const badDrop = { name: "b.txt", size: 13, ref: "drop-" + "f".repeat(32), offset: 0, bytes: Buffer.alloc(13).toString("base64") };
+    expect((await cards.resolve({action:"drop", id:r.id, token:r.token, drop:badDrop},signal)).isError).toBe(true);
+    const chosen = await cards.resolve({action:"pick",id:r.id,token:r.token},signal);
+    const edits = dispatch(r);
+    edits.edits[0].files.push((chosen._meta?.file as any).ref);
+    expect((await cards.resolve(edits,signal)).isError).toBe(true);
+    const answer = await cards.resolve(dispatch(r,"x".repeat(6000)),signal);
+    expect(answer.content[0].text).toContain("编码后整封邮件");
+    expect(submit).not.toHaveBeenCalled();
+    expect(report(r.id)).toContain("cancelled");
+  } finally {
+    cards.close();
+    rmSync(outside,{recursive:true,force:true});
+  }
+});

@@ -12,6 +12,7 @@ import { isIncomingOnly, presetChoices } from "./auth/presets.js";
 import { isDeepStrictEqual } from "node:util";
 import { AccountManager, type AccountConfig } from "./accounts.js";
 import { createProvider } from "./provider-factory.js";
+import { AttachmentLimitError, DEFAULT_SEND_BYTES } from "./security/attachment-limits.js";
 import { loadAttachments } from "./security/attachment-loader.js";
 import { checkOutgoing } from "./security/send-guard.js";
 import { htmlToVisibleText } from "./security/html-text.js";
@@ -104,7 +105,7 @@ function validateBinding(config: AccountConfig, spec: { accountEmail?: string; a
 
 function localAttachments(spec: PendingSend) {
   const local = spec.attachments.filter(a=>!a.part);
-  const loaded = loadAttachments(local.map((a) => a.path));
+  const loaded = loadAttachments(local.map((a) => a.path), spec.sendLimits?.attachmentBytes);
   for (const [i, a] of local.entries()) {
     const now = loaded![i];
     if (a.size !== now.data.length || a.name !== now.filename || !a.sha256 || a.sha256 !== sha256(now.data)) {
@@ -172,12 +173,13 @@ export async function deliverReviewed(spec: PendingSend, digest: string, deps: C
   validateBinding(config, spec);
   if (config.provider === "imap") imapSender(config.email, config.selfAliases, spec.from);
   const provider = await (deps.getProvider ?? createProvider)(spec.account, config, manager.getConfigDir());
+  const limit = spec.sendLimits?.attachmentBytes ?? DEFAULT_SEND_BYTES;
   const recipients = allRecipients(spec);
   const guardError = await checkOutgoing({ account: spec.account, config, provider, recipients,
     confirmNewRecipient: true, confirmExternalForward: true, isForward: spec.action.kind === "forward" });
   if (guardError) throw new Error(guardError);
   if (spec.action.kind === "sendDraft") {
-    const live = await reviewDraft(provider, spec.action.draftId, isFudan(config));
+    const live = await reviewDraft(provider, spec.action.draftId, isFudan(config), limit);
     live.from = senderName(config, live.from);
     const queued = {
       from: spec.from, to: spec.to, cc: spec.cc, bcc: spec.bcc, subject: spec.subject, body: spec.body,
@@ -192,7 +194,7 @@ export async function deliverReviewed(spec: PendingSend, digest: string, deps: C
   let attachments = isDraft ? undefined : localAttachments(spec);
   if (spec.action.kind === "forward" && spec.attachments.some(a=>a.part)) {
     const source = await provider.readMessage(spec.action.messageId);
-    const remote = await sourceFiles(provider,source,attachments?.reduce((n,f)=>n+f.data.length,0));
+    const remote = await sourceFiles(provider,source,attachments?.reduce((n,f)=>n+f.data.length,0),limit);
     const expected = spec.attachments.filter(a=>a.part);
     if (JSON.stringify(remote.specs)!==JSON.stringify(expected)) throw Error("Original attachments changed. Review again.");
     attachments = [...(attachments??[]), ...remote.files];
@@ -209,7 +211,7 @@ export async function deliverReviewed(spec: PendingSend, digest: string, deps: C
   if (hiddenCharacterCount(spec)) throw Error("Edited body contains hidden characters.");
   if (spec.action.kind==="sendDraft") {
     const source = await provider.readMessage(spec.action.draftId);
-    const remote = await sourceFiles(provider,source);
+    const remote = await sourceFiles(provider,source,0,limit);
     if (remote.specs.length !== spec.attachments.length || remote.specs.some((a,i)=>a.sha256!==spec.attachments[i].sha256 || a.name!==spec.attachments[i].name || a.mimeType!==spec.attachments[i].mimeType || a.cid!==spec.attachments[i].cid))
       throw Error("Draft attachments changed. Review again.");
     attachments = remote.files;
@@ -219,11 +221,14 @@ export async function deliverReviewed(spec: PendingSend, digest: string, deps: C
   if (typeof edited !== "string") {
     const originals = attachments ?? [];
     attachments = edited.files.map(ref => {
-      if (typeof ref !== "number") return checkedLocalFile(ref);
+      if (typeof ref !== "number") return checkedLocalFile(ref, limit);
       if (!originals[ref]) throw Error("Original attachment unavailable");
       return originals[ref];
     });
   }
+  const liveLimits = await provider.outgoingLimits?.();
+  const budget = Math.min(limit, liveLimits?.attachmentBytes ?? limit);
+  if ((attachments ?? []).reduce((n, a) => n + a.data.length, 0) > budget) throw new AttachmentLimitError(budget);
   const composed = composeReviewed(spec.body,spec.quote,!!spec.html,attachments,spec.webQuote);
   const raw = buildRawMimeMessage({
     from, to: spec.to, subject: spec.subject, ...composed,
@@ -241,6 +246,8 @@ export async function deliverReviewed(spec: PendingSend, digest: string, deps: C
     }
   }
   const wire: PreparedDelivery = prepareDelivery(raw, from, recipients, config.provider === "imap" ? config.preset : undefined);
+  const messageLimit = Math.min(spec.sendLimits?.messageBytes ?? Infinity, liveLimits?.messageBytes ?? Infinity);
+  if (wire.raw.length > messageLimit) throw new AttachmentLimitError(messageLimit, true);
   const release = acquireAccountSubmission(spec.account);
   try {
     if (isExpired(spec, now())) throw new Error("This request expired during review.");
@@ -248,7 +255,7 @@ export async function deliverReviewed(spec: PendingSend, digest: string, deps: C
     if (isDraft) await checkedDraft(spec, provider);
     else localAttachments(spec);
     if (typeof edited !== "string") {
-      for (const ref of edited.files) if (typeof ref !== "number") checkedLocalFile(ref);
+      for (const ref of edited.files) if (typeof ref !== "number") checkedLocalFile(ref, limit);
     }
     if (spec.action.kind === "forward" && spec.action.sourceDraftFingerprint) {
       const live = await provider.draftFingerprint?.(spec.action.messageId);

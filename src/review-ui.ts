@@ -137,6 +137,9 @@ function render(r) {
   }
   loaded = true;
   statusLine.textContent = "";
+  const limit = r.limits?.attachmentBytes ?? 25 * 1024 * 1024;
+  const limitLabel = limit % 1048576 === 0 ? limit / 1048576 + " MiB" : limit + " 字节";
+  const tooLarge = "本封附件合计超过 " + limitLabel + "，请减小文件或改用网页版超大附件。";
   let pages = r.pages,
     multiple = pages.length > 1;
   const remaining = () => pages.filter((p) => !p.done);
@@ -253,8 +256,8 @@ function render(r) {
     if (p.removed?.length)
       button(area, "恢复移除的附件", () => {
         const total = [...p.files, ...p.removed].reduce((n, f) => n + f.size, 0);
-        if (total > 25 * 1024 * 1024) {
-          statusLine.textContent = "恢复后附件将超过 25 MiB。";
+        if (total > limit) {
+          statusLine.textContent = tooLarge;
           return;
         }
         p.files.push(...p.removed);
@@ -272,7 +275,7 @@ function render(r) {
     icon.setAttribute("aria-hidden", "true");
     const info = add("span", "", zone, "grow");
     const prompt = add("strong", "拖入文件或点击选择", info);
-    const hint = add("small", "仅本封 · 合计 ≤ 25 MiB", info);
+    const hint = add("small", "仅本封 · 合计 ≤ " + limitLabel + (r.limits?.fallback ? "（暂用上限）" : ""), info);
     const reset = () => {
       zone.className = "drop";
       prompt.textContent = "拖入文件或点击选择";
@@ -312,8 +315,8 @@ function render(r) {
         return;
       }
       const total = p.files.concat(files).reduce((sum, f) => sum + f.size, 0);
-      if (total > 25 * 1024 * 1024) {
-        statusLine.textContent = "本封附件合计超过 25 MiB，本次未添加。";
+      if (total > limit) {
+        statusLine.textContent = tooLarge;
         return;
       }
       busy = true;
@@ -383,7 +386,7 @@ function render(r) {
       const f = result?._meta?.file;
       if (f) {
         const total = p.files.reduce((sum, item) => sum + (item === old ? 0 : item.size), f.size);
-        if (total > 25 * 1024 * 1024) statusLine.textContent = "本封附件合计超过 25 MiB，未添加。";
+        if (total > limit) statusLine.textContent = tooLarge;
         else {
           if (old) {
             (p.removed ??= []).push(old);
@@ -803,7 +806,7 @@ function readWidgetMetadata(metadata) {
 window.addEventListener("openai:set_globals", (e) => readWidgetMetadata(e.detail?.globals?.toolResponseMetadata));
 post(
   "ui/initialize",
-  { protocolVersion: "2026-01-26", appInfo: { name: "mailaster-review", version: "4.0.0" }, appCapabilities: {} },
+  { protocolVersion: "2026-01-26", appInfo: { name: "mailaster-review", version: "5.0.0" }, appCapabilities: {} },
   1,
 );
 setTimeout(() => {

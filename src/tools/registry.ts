@@ -6,6 +6,7 @@ import { ResponseFence } from "../security/sanitize.js";
 import { noteSenders } from "../security/taint.js";
 
 export interface ToolContext {
+  signal?: AbortSignal;
   onPrepared?: (snapshot: import("../pending.js").PendingSend) => void;
   accountManager: AccountManager;
   getProvider: (alias: string) => MailProvider | Promise<MailProvider>;

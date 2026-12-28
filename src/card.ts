@@ -1,3 +1,4 @@
+import { AttachmentLimitError, sendLimits } from "./security/attachment-limits.js";
 import { ReviewDrop, dropBytes, dropSchema } from "./review-drop.js";
 import { reviewHtml, reviewTiming } from "./review-ui.js";
 import { randomBytes } from "node:crypto";
@@ -12,7 +13,7 @@ import { sha256 } from "./providers/delivery.js";
 import type { ReviewHost } from "./review-host.js";
 
 export const resource = {
-  uri: "ui://mailaster/review-v4.html",
+  uri: "ui://mailaster/review-v5.html",
   name: "MailAster 邮件审阅",
   mimeType: "text/html;profile=mcp-app",
 };
@@ -160,7 +161,7 @@ export class CardSession {
       signal,
       decided: new Set(),
       picks: new Map(),
-      drops: new ReviewDrop(snapshot.length),
+      drops: new ReviewDrop(snapshot.length, s.sendLimits?.attachmentBytes),
       lastSubmission: 0,
       continuations,
       renewals: [...renewals],
@@ -204,6 +205,7 @@ export class CardSession {
           html: s.html,
           canPick: !!this.chooseFile,
           dropBytes,
+          limits: s.sendLimits ?? sendLimits(),
           warning: [s.warning, s.reason === "untrusted-read" ? "读过陌生来信，请核实收件人。" : ""]
             .filter(Boolean)
             .join(" "),
@@ -220,7 +222,7 @@ export class CardSession {
       if (!path) return text("已取消选取。");
       if (signal.aborted || !this.connected() || this.cards.get(token) !== live || live.expires <= Date.now())
         return denied();
-      const data = loadAttachmentFromPath(path);
+      const data = loadAttachmentFromPath(path, page.sendLimits?.attachmentBytes);
       const file = {
         path,
         name: data.filename,
@@ -233,7 +235,8 @@ export class CardSession {
       const ref = key();
       card.picks.set(ref, { id: page.id, file });
       return { ...text("已选择文件，请核对附件。"), _meta: { file: describeFile(file, ref, ref) } };
-    } catch {
+    } catch (error) {
+      if (error instanceof AttachmentLimitError) return { ...text(error.message), isError: true };
       return { ...text("无法选取此文件。请检查文件名、位置和大小，或在对话中指定附件后重新准备。"), isError: true };
     } finally {
       card.choosing = false;
