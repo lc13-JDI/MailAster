@@ -4,6 +4,37 @@
 
 ## 当前检查点
 
+### dev.17 源码 · [#7 下载](https://github.com/lc13-JDI/MailAster/issues/7) · [#11 发信额度](https://github.com/lc13-JDI/MailAster/issues/11) · [PR #10](https://github.com/lc13-JDI/MailAster/pull/10)
+
+- [x] **S3**　四种预设的普通附件改用流式下载。合成 Base64 数据在 96 MiB 的 V8 老生代上限下生成 500 MiB 文件，逐字节摘要一致。多 1 字节时拒绝，临时目录无残留。覆盖跨块解码、截断、取消、重复文件、同名冲突与已读标记。未从真实邮箱下载 500 MiB 邮件。
+- [x] **S5、S5a、S6**　只读查询发信预设的 SMTP SIZE。复旦云和 QQ 返回 70 MiB 的整封限制，本次普通附件额度分别为 50 和 51 MiB。163 未返回大小，按暂用的 25 MiB 显示。两种上限的合成 MIME 均在整封限制内，超限不会提交。未对外发送大附件。仅收信预设权限不变。
+- [x] **构建与回归**　macOS arm64、Node 22.23.1，执行 `npm ci --ignore-scripts --offline --no-audit --no-fund`、`npm run build`、`MAILASTER_TEST_LARGE=1 npm test -- --reporter=dot`。70 个文件、906 项通过。回环测试使用本机隔离 IMAP/SMTP 服务。
+- [x] **S8**　`node scripts/pack-local.mjs` 独立构建的 worker 摘要与 `node scripts/build-local-release.mjs reuse` 的输出一致。通过 `node scripts/verify-local-install.mjs --codex` 的隔离升级、16 个工具、重连与卸载保留账号元数据。公开安装包仍为 dev.13。发布者签名用于本机升级，公开发行单独处理。
+
+### dev.16 测试版 · [#9 分页审阅](https://github.com/lc13-JDI/MailAster/issues/9) · [PR #10](https://github.com/lc13-JDI/MailAster/pull/10)
+
+- [x] **S5、S5a、S6**　支持将多个文件拖入当前邮件。离线浏览器在 760 像素浅色和 328 像素深色窗口验证拖入、分块接收、翻页、移除与恢复。回环 IMAP/SMTP 逐字节核对第二封的两个附件，第一封无附件。覆盖无效文件、传输中断、跨页引用、超时恢复及取消释放。
+- [x] **构建与回归**　macOS arm64、Node 22.23.1，执行 `npm ci --ignore-scripts --offline --no-audit --no-fund`、`npm run build`、`npm test -- --reporter=dot`，68 个文件、882 项通过。
+- [x] **S8 隔离安装**　`node scripts/pack-local.mjs` 独立打包与发布构建的 worker 摘要一致。`node scripts/verify-local-install.mjs --codex` 验证从 dev.13 升级至 dev.16、16 个工具、重连和卸载保留元数据。
+- [x] **桌面验收**　本人签名后复用签名成功，隔离升级与两次绑定核对通过。Codex 实机审阅三封，回执显示第二封获服务器接受，其他两封已取消。已恢复项目原配置并核对日常插件和四个绑定。超时恢复和系统选件的所有分支未逐一实机核实。
+
+### dev.15 测试版
+
+- [x] **S5、S5a、S6**　复现 dev.14 超过 15 分钟只剩灰色按钮。新增超时说明、恢复审阅、重新生成未提交项和可展开的简短回执。验证编辑及已选附件保留、已提交页排除、旧编号不可用、并发点击仅创建一批、主动取消或回执异常不得恢复。
+- [x] **构建与回归**　macOS arm64、Node 22.23.1，执行 `npm ci --ignore-scripts --offline --no-audit --no-fund`、`npm run build`、`npm test -- --reporter=dot`，67 个文件、856 项通过。离线浏览器模拟宿主在 760 像素浅色和 328 像素深色窗口验证超时、文案保留、回执折叠。仅使用合成数据。
+- [x] **S8 隔离安装**　`scripts/verify-local-install.mjs --codex` 从 dev.13 升级至 dev.15 开发包，16 个工具、重连、卸载保留元数据均通过。独立打包与发布构建的 worker 摘要一致。
+- [x] **验收安排**　此版未单独签署，超时和回执改动随 dev.16 一起验收。
+
+### dev.14 测试版
+
+- [x] **构建和回归**　在 macOS arm64、Node 22.23.1、npm 10.9.8 上使用 `npm ci --ignore-scripts --offline --no-audit --no-fund`、`npm run build`、`npm test -- --reporter=dot`，67 个文件、838 项通过。协议测试使用本机回环端口。
+- [x] **S5、S5a、S6**　已用合成数据验证两封相同邮件单独编辑，三封不同邮件先发第二封再发剩余，替换、移除及添加附件，36 人和 100 人逐一收件。覆盖过期后重新核验、取消、断线、重复操作、附件变化、停发和未知回执。离线浏览器模拟了组件通信、翻页、统一编辑、深色模式和 328 像素窄窗口。系统选件脚本通过编译。
+- [x] **S8 隔离安装**　`npm run pack:local` 的临时开发包与 `node scripts/build-local-release.mjs reuse` 生成的 worker 摘要一致。`node scripts/verify-local-install.mjs --codex <开发包> --previous distribution/mailaster-0.1.0-dev.13.tgz` 在独立 Codex 配置中验证升级、16 个工具、重连、卸载保留账号元数据及移除临时注册。
+- [x] **签名候选包**　本人签名后 `node scripts/build-local-release.mjs reuse` 通过，worker 与独立重建一致，启动器与 dev.13 相同。`scripts/verify-local-install.mjs --codex` 用签名包复核隔离升级、16 个工具、重连和卸载。`--bound` 在两次独立连接中匹配全部四个原绑定，临时注册已移除。
+- [x] **桌面实测**　Codex 连接签名包后，一批三封超时取消，零投递。另一批三封独立新信均由发信服务器接受。首次确认一封已归档，随后用 `archive-check` 只读复查，其余两封在已发送文件夹中各有一份匹配副本。实际收件与系统附件选择器未单独核实。已恢复原项目配置，新连接仅加载日常版 dev.13。
+
+### dev.13 分发版
+
 以下结果来自 dev.13 发布验收。测试平台为 Apple 芯片 Mac、Node.js 22.23.1 和 npm 10。
 
 - [x] **构建与测试**　按锁文件执行 `npm ci --ignore-scripts --offline --no-audit --no-fund`、`npm run build`。排除嵌套检出和全局附件目录对测试的影响后，`npm test -- --reporter=dot` 通过 67 个文件、819 项测试。
@@ -24,7 +55,6 @@
 - [#4](https://github.com/lc13-JDI/MailAster/issues/4)　S5、S6 核对复旦云邮箱网页版归档的收件人显示名及收件端结果。
 - [#5](https://github.com/lc13-JDI/MailAster/issues/5)　恢复云端检查，单独核实 Linux 测试结果。
 - [#6](https://github.com/lc13-JDI/MailAster/issues/6)　S8 在第二台受支持的 Mac 上验证首次安装和绑定。其他客户端仅提供配置示例，Windows 和 Intel Mac 未做实机验收。
-- [#7](https://github.com/lc13-JDI/MailAster/issues/7)　S3 评估普通附件下载上限。日常版仍为 25 MiB。
 
 ## 历史验收摘要
 

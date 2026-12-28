@@ -1,8 +1,8 @@
-import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { type PendingSend, pendingDir, readPendingWithDigest } from "./pending.js";
+import { type PendingSend, pendingDir, readPendingWithDigest, queueSend, isExpired } from "./pending.js";
+import { randomUUID } from "node:crypto";
 import { cancelSubmission, readSubmission } from "./submissions.js";
 import { deliverReviewed, hiddenCharacterCount } from "./cli.js";
 import { checkPrivateCopy, readRecipients, listDigest } from "./batch.js";
@@ -14,46 +14,16 @@ import { isTainted } from "./security/taint.js";
 import { DEFAULT_DAILY_SEND_LIMIT } from "./security/send-guard.js";
 import { activeProfile, type ToolResult } from "./tools/registry.js";
 
-declare const MAILASTER_SEALED_WORKER: boolean | undefined;
-const desktop = "/Applications/ChatGPT.app/Contents/";
-const codex = desktop + "Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
-const app = desktop + "MacOS/ChatGPT";
-function parent(pid: number) {
-  const line = execFileSync("/bin/ps", ["-p", String(pid), "-o", "ppid=,comm="], {
-    encoding: "utf8",
-    timeout: 2000,
-  }).trim();
-  const match = /^(\d+)\s+(.+)$/.exec(line);
-  if (!match) throw Error("Unavailable parent");
-  return { pid: Number(match[1]), path: match[2] };
-}
+import { AttachmentLimitError } from "./security/attachment-limits.js";
+import { preflightFiles, type ReviewedEdit } from "./review-edits.js";
+export { desktopHost } from "./review-host.js";
 
-// The MCP client name and its capabilities are self-reported. Check the actual
-// launcher ancestry as well. A terminal, an SDK client or a standalone
-// app-server cannot opt in by choosing an initialize payload.
-export function desktopHost(): boolean {
-  if (process.platform !== "darwin" || typeof MAILASTER_SEALED_WORKER === "undefined" || !MAILASTER_SEALED_WORKER)
-    return false;
-  try {
-    const host = parent(parent(process.ppid).pid);
-    if (host.path !== codex) return false;
-    let outer = parent(host.pid);
-    if (
-      outer.path.startsWith(desktop + "Frameworks/Codex Framework.framework/") &&
-      outer.path.endsWith("/MacOS/Codex (Aperitif)")
-    )
-      outer = parent(outer.pid);
-    if (outer.path !== app) return false;
-    for (const path of [app, codex])
-      execFileSync(
-        "/usr/bin/codesign",
-        ["--verify", '-R=anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2"', path],
-        { timeout: 10000, stdio: "ignore" },
-      );
-    return true;
-  } catch {
-    return false;
-  }
+export interface CardStep {
+  decided: Set<string>;
+  edits: Map<string, ReviewedEdit>;
+  privateRecipients?: string[];
+  lastSubmission: number;
+  continueReview?: boolean;
 }
 
 export type Review = (items: PendingSend[], signal: AbortSignal) => Promise<string[] | undefined>;
@@ -129,6 +99,57 @@ export class ChatReviews {
   abandon(items: PendingSend[]) {
     if (this.reserved.delete(items[0].id)) cancelRemaining(freeze(items));
   }
+  recheck(items: PendingSend[], decided: Set<string>, cancelled = false): boolean {
+    try {
+      const head = items[0];
+      const config = JSON.stringify(new AccountManager().getAccount(head.account));
+      const list = head.recipientFile;
+      return (
+        this.connected() &&
+        (cancelled ? !this.reserved.has(head.id) : this.reserved.has(head.id)) &&
+        activeProfile() === "full" &&
+        !existsSync(manifest(head.id) + ".stop") &&
+        head.configDigest === sha256(Buffer.from(config)) &&
+        (!list || list.digest === listDigest(readRecipients(list.path))) &&
+        JSON.stringify(reviewIds(head.id)) === JSON.stringify(items.map((s) => s.id)) &&
+        freeze(items).every(({ spec, digest }) => {
+          const receipt = readSubmission(spec.id);
+          if (decided.has(spec.id)) return ["accepted", "partial", "rejected"].includes(receipt?.status ?? "");
+          if (isExpired(spec)) return false;
+          if (!cancelled) return !receipt && readPendingWithDigest(spec.id)?.digest === digest;
+          return (
+            !readPendingWithDigest(spec.id) &&
+            receipt?.id === spec.id &&
+            receipt.account === spec.account &&
+            receipt.accountId === spec.accountId &&
+            receipt.status === "cancelled" &&
+            !receipt.accepted.length
+          );
+        })
+      );
+    } catch {
+      return false;
+    }
+  }
+  // Only the live component has the original snapshot. A receipt, an old
+  // review ID or an on-disk request cannot reconstruct a review on its own.
+  recreate(items: PendingSend[], decided: Set<string>) {
+    if (!this.recheck(items, decided, true)) return;
+    const unsent = items.filter((s) => !decided.has(s.id));
+    if (!unsent.length) return;
+    const fresh: PendingSend[] = [];
+    const batchId = randomUUID();
+    try {
+      for (const [index, { id, createdAt, schemaVersion, batch, ...spec }] of unsent.entries()) {
+        fresh.push(queueSend({ ...spec, ...(batch ? { batch: { id: batchId, index, size: unsent.length } } : {}) }));
+      }
+      this.reserve(fresh);
+      return fresh;
+    } catch {
+      cancelRemaining(freeze(fresh));
+      return;
+    }
+  }
   stop(id: string) {
     this.running.get(id)?.abort();
     // A stop requested in a different chat must also reach the active worker.
@@ -143,7 +164,12 @@ export class ChatReviews {
   close() {
     for (const c of this.running.values()) c.abort();
   }
-  async open(items: PendingSend[], getProvider: GetProvider, signal: AbortSignal): Promise<ToolResult> {
+  async open(
+    items: PendingSend[],
+    getProvider: GetProvider,
+    signal: AbortSignal,
+    step?: CardStep,
+  ): Promise<ToolResult> {
     const head = items[0],
       id = head.id;
     if (this.running.has(id)) return reply("此批邮件正在处理，请查原编号。");
@@ -157,10 +183,13 @@ export class ChatReviews {
     this.running.set(id, control);
     const live = () => !control.signal.aborted && !signal.aborted && this.connected() && activeProfile() === "full";
     const frozen = freeze(items);
+    const outstanding = frozen.filter(({ spec }) => !step?.decided.has(spec.id));
+    const selected = outstanding.filter(({ spec }) => !step || step.edits.has(spec.id));
     const signature = () => JSON.stringify(new AccountManager().getAccount(head.account));
     const list = head.recipientFile;
     let started = false;
     let stopped = false;
+    let sizeWarning = "";
     try {
       const config = signature();
       const settings = JSON.parse(config);
@@ -182,52 +211,83 @@ export class ChatReviews {
             s.account !== head.account ||
             s.batch?.id !== head.batch?.id ||
             (s.batch && (s.batch.index !== i || s.batch.size !== items.length)) ||
-            readPendingWithDigest(s.id)?.digest !== frozen[i].digest,
+            (step?.decided.has(s.id)
+              ? !["accepted", "rejected", "partial"].includes(readSubmission(s.id)?.status ?? "")
+              : readPendingWithDigest(s.id)?.digest !== frozen[i].digest),
         )
       )
         throw Error("Review mismatch");
-      if (items.length + sendsInLastDay(head.account) > (settings.dailySendLimit ?? DEFAULT_DAILY_SEND_LIMIT))
+      if (!selected.length || (step && selected.length !== step.edits.size)) throw Error("Invalid selection");
+      if (selected.length + sendsInLastDay(head.account) > (settings.dailySendLimit ?? DEFAULT_DAILY_SEND_LIMIT))
         return reply("整批超过账号每日限额。未发送。");
-      const timer = setTimeout(abort, 300000);
-      let edits;
-      try {
-        edits = await this.review(structuredClone(items), control.signal);
-      } finally {
-        clearTimeout(timer);
+      const edits = step?.edits ?? new Map<string, ReviewedEdit>();
+      if (!step) {
+        const timer = setTimeout(abort, 300000);
+        try {
+          const bodies = await this.review(structuredClone(items), control.signal);
+          if (!bodies || bodies.length !== items.length) return reply("已取消或审阅失效，未发送。");
+          items.forEach((s, i) =>
+            edits.set(s.id, { subject: s.subject, body: bodies[i], files: s.attachments.map((_, j) => j) }),
+          );
+        } finally {
+          clearTimeout(timer);
+        }
       }
-      if (
-        !edits ||
-        !current() ||
-        Date.now() >= deadline ||
-        edits.length !== items.length ||
-        edits.some((body, i) => typeof body !== "string" || hiddenCharacterCount({ ...items[i], body }))
-      ) {
-        return reply("已取消或审阅失效，未发送。");
+      if (!current() || Date.now() >= deadline) return reply("已取消或审阅失效，未发送。");
+      const recipients = step?.privateRecipients ?? items.flatMap((s) => s.to);
+      const preflight = new Set<string>();
+      for (const { spec } of selected) {
+        const edit = edits.get(spec.id)!;
+        if (
+          typeof edit.body !== "string" ||
+          edit.body.length > 500000 ||
+          hiddenCharacterCount({ ...spec, subject: edit.subject, body: edit.body })
+        )
+          throw Error("Invalid edit");
+        if (head.batch) checkPrivateCopy(recipients, [edit.subject, edit.body]);
+        preflightFiles(spec, edit, recipients, preflight);
       }
-      const recipients = items.flatMap((s) => s.to);
       const checkedFiles = new Set<string>();
-      if (head.batch) checkPrivateCopy(recipients, edits);
-      for (const [index, { spec, digest }] of frozen.entries()) {
-        if (index) await delay(this.pauseMs, undefined, { signal: control.signal });
-        if (!current()) break;
+      let lastSubmission = step?.lastSubmission ?? 0;
+      for (const { spec, digest } of selected) {
+        const wait = lastSubmission + this.pauseMs - Date.now();
+        if (wait > 0) await delay(wait, undefined, { signal: control.signal });
+        if (!current()) {
+          stopped = true;
+          break;
+        }
         started = true;
         await deliverReviewed(
           spec,
           digest,
           { getProvider, checkedFiles, privateRecipients: head.batch ? recipients : undefined },
-          async () => edits[index],
+          async () => edits.get(spec.id),
           current,
         );
-        if (readSubmission(spec.id)?.status === "unknown") break;
+        lastSubmission = Date.now();
+        const status = readSubmission(spec.id)?.status;
+        if (!status || !["accepted", "partial", "rejected"].includes(status)) {
+          stopped = true;
+          break;
+        }
+        if (step) {
+          step.lastSubmission = lastSubmission;
+          step.decided.add(spec.id);
+        }
       }
-    } catch {
-      if (!started) return reply("审阅未完成或内容已变化。未发送，请重新核对。");
+      if (step && !stopped && step.decided.size < items.length && current()) {
+        step.continueReview = true;
+        this.reserved.add(id);
+      }
+    } catch (error) {
+      if (error instanceof AttachmentLimitError) sizeWarning = error.message + "\n";
+      else if (!started) return reply("审阅未完成或内容已变化。本次没有新增投递，请核对原回执。");
       stopped = true;
     } finally {
-      cancelRemaining(frozen);
+      if (!step?.continueReview) cancelRemaining(frozen);
       this.running.delete(id);
       signal.removeEventListener("abort", abort);
     }
-    return reply((stopped ? "后续投递已停止，勿自动重发。\n" : "") + "审阅编号 " + id + "\n" + report(id));
+    return reply(sizeWarning + (stopped ? "后续投递已停止，勿自动重发。\n" : "") + "审阅编号 " + id + "\n" + report(id));
   }
 }

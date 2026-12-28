@@ -148,7 +148,10 @@ export interface ProviderCapabilities {
   inboxSummary: boolean;
 }
 
+export interface DownloadPart { filename: string; mimeType: string; partId: string; messageKey: string }
+
 export interface MailProvider {
+  outgoingLimits?(): Promise<import("../security/attachment-limits.js").SendLimits>;
   readonly type: string;
   readonly capabilities: ProviderCapabilities;
 
@@ -175,7 +178,8 @@ export interface MailProvider {
   modifyLabels(messageId: string, add: string[], remove: string[]): Promise<void>;
   batchModifyLabels(messageIds: string[], add: string[], remove: string[]): Promise<void>;
 
-  downloadAttachment(messageId: string, attachmentId: string): Promise<{ filename: string; data: Buffer; mimeType: string; partId?: string; messageKey?: string }>;
+  streamAttachment?<T>(messageId: string, attachmentId: string, consume: (info: DownloadPart, chunks: AsyncIterable<Buffer>) => Promise<T>, signal?: AbortSignal): Promise<T>;
+  downloadAttachment(messageId: string, attachmentId: string, limit?: number): Promise<{ filename: string; data: Buffer; mimeType: string; partId?: string; messageKey?: string }>;
   inboxSummary(): Promise<{ total: number; unread: number; recent: EmailSummary[] }>;
 
   markRead(messageId: string, read: boolean): Promise<void>;

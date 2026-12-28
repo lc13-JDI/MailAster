@@ -1,5 +1,6 @@
 import type { Attachment, EmailMessage, MailProvider } from "./providers/interface.js";
 import { htmlToVisibleText } from "./security/html-text.js";
+import { AttachmentLimitError } from "./security/attachment-limits.js";
 import { MAX_TOTAL_ATTACHMENT_BYTES } from "./security/attachment-loader.js";
 import { stripInvisibleChars } from "./security/sanitize.js";
 import { sha256 } from "./providers/delivery.js";
@@ -59,13 +60,13 @@ export function splitReply(text: string) {
   return i < 0 ? { body: text, quote: undefined } : { body: normalized.slice(0, i), quote: normalized.slice(i + 2) };
 }
 
-export async function sourceFiles(provider: MailProvider, source: EmailMessage, used = 0) {
+export async function sourceFiles(provider: MailProvider, source: EmailMessage, used = 0, limit = MAX_TOTAL_ATTACHMENT_BYTES) {
   const files: Attachment[] = [];
   const specs: PendingAttachment[] = [];
   for (const part of source.attachments) {
-    const file = await provider.downloadAttachment(source.id, part.id);
+    const file = await provider.downloadAttachment(source.id, part.id, limit - used);
     used += file.data.length;
-    if (used > MAX_TOTAL_ATTACHMENT_BYTES) throw Error("Combined attachments exceed 25 MiB.");
+    if (used > limit) throw new AttachmentLimitError(limit);
     if (!/^[\w.+-]+\/[\w.+-]+$/.test(file.mimeType) || /[\r\n\0]/.test(file.filename))
       throw Error("Unsafe attachment metadata.");
     const cid = part.cid;

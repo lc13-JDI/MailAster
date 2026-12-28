@@ -2,6 +2,7 @@ import type { AccountConfig, ImapAccountConfig } from "../accounts.js";
 import type { MailProvider } from "../providers/interface.js";
 import { imapConnection, smtpConnection, connectionFailure, type Credentials } from "./imap-connection.js";
 import { keychain } from "./keychain.js";
+import { smtpLimits } from "./smtp-size.js";
 import { verifyPreset } from "./presets.js";
 
 export interface ProviderHooks {
@@ -13,7 +14,10 @@ export async function createProvider(alias: string, config: AccountConfig, _conf
   if (config.provider !== "imap") throw new Error("The macOS account worker requires a bound IMAP preset.");
   verifyPreset(config);
   const password = await keychain.read(config.credentialRef!, config);
-  return createImapProvider(alias, config, { username: config.email, password }, hooks);
+  const provider = await createImapProvider(alias, config, { username: config.email, password }, hooks);
+  if (config.preset && config.smtpHost && config.smtpPort === 465)
+    provider.outgoingLimits = smtpLimits(config.preset, config.smtpHost);
+  return provider;
 }
 
 export async function createImapProvider(alias: string, config: ImapAccountConfig, creds: Credentials, hooks: ProviderHooks = {}): Promise<MailProvider> {

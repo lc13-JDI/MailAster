@@ -1,13 +1,14 @@
+import { DEFAULT_SEND_BYTES, AttachmentLimitError } from "./attachment-limits.js";
 import { readFileSync, statSync, realpathSync, existsSync } from "node:fs";
 import { basename } from "node:path";
 import type { Attachment } from "../providers/interface.js";
 import { stripCRLF } from "./validation.js";
 import { isInsideProtectedDir } from "./save-path.js";
 
-/** Gmail and most SMTP servers cap messages around 25 MB (pre base64). */
-export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+/** Default outbound limits for providers without a negotiated policy. */
+export const MAX_ATTACHMENT_BYTES = DEFAULT_SEND_BYTES;
 /** Hard cap on total attachment payload per message. */
-export const MAX_TOTAL_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+export const MAX_TOTAL_ATTACHMENT_BYTES = DEFAULT_SEND_BYTES;
 
 const MIME_BY_EXT: Record<string, string> = {
   pdf: "application/pdf",
@@ -59,7 +60,7 @@ export function guessMimeType(filename: string): string {
  * The CRLF-free filename placed in the returned Attachment is derived from
  * basename(path) so the caller never controls header fields directly.
  */
-export function loadAttachmentFromPath(path: string): Attachment {
+export function loadAttachmentFromPath(path: string, limit?: number, used = 0): Attachment {
   if (typeof path !== "string" || path.length === 0) {
     throw new Error("Attachment path must be a non-empty string");
   }
@@ -77,12 +78,14 @@ export function loadAttachmentFromPath(path: string): Attachment {
   if (!stats.isFile()) {
     throw new Error(`Attachment is not a regular file: ${path}`);
   }
-  if (stats.size > MAX_ATTACHMENT_BYTES) {
+  if (limit !== undefined && used + stats.size > limit) throw new AttachmentLimitError(limit);
+  if (stats.size > (limit ?? MAX_ATTACHMENT_BYTES)) {
     throw new Error(
       `Attachment "${path}" is ${stats.size} bytes, exceeds per-file limit of ${MAX_ATTACHMENT_BYTES} bytes`
     );
   }
   const data = readFileSync(resolved);
+  if (data.length !== stats.size) throw Error("Attachment changed during read.");
   const filename = stripCRLF(basename(resolved));
   return {
     filename,
@@ -92,14 +95,13 @@ export function loadAttachmentFromPath(path: string): Attachment {
 }
 
 /** Load an array of attachment paths, enforcing an overall size cap. */
-export function loadAttachments(paths: string[] | undefined): Attachment[] | undefined {
+export function loadAttachments(paths: string[] | undefined, limit?: number): Attachment[] | undefined {
   if (!paths || paths.length === 0) return undefined;
-  const loaded = paths.map(loadAttachmentFromPath);
-  const total = loaded.reduce((sum, a) => sum + a.data.length, 0);
-  if (total > MAX_TOTAL_ATTACHMENT_BYTES) {
-    throw new Error(
-      `Total attachment size ${total} bytes exceeds per-message limit of ${MAX_TOTAL_ATTACHMENT_BYTES} bytes`
-    );
-  }
-  return loaded;
+  let total = 0;
+  return paths.map(path => {
+    const file = loadAttachmentFromPath(path, limit, total);
+    total += file.data.length;
+    if (total > (limit ?? MAX_TOTAL_ATTACHMENT_BYTES)) throw Error("Total attachment size exceeds per-message limit.");
+    return file;
+  });
 }

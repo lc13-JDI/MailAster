@@ -287,7 +287,7 @@ registerTool(
         html: { type: "boolean", description: "Send as HTML (default false)" },
         attachments: {
           type: "array", items: { type: "string" },
-          description: "Optional list of local file paths to attach. Each must be a regular file under 25 MB.",
+          description: "Optional list of local file paths to attach. Use regular files within the current account’s attachment limit.",
         },
       },
       required: ["account", "draft_id", "to", "subject", "body"],
@@ -324,7 +324,7 @@ registerTool(
       const id = await provider.updateDraft(args.draft_id as string, to,
         stripFencing(args.subject as string), body, {
           from: senderName(config, args.from as string | undefined), cc, bcc, html,
-          attachments: loadAttachments(args.attachments as string[] | undefined),
+          attachments: loadAttachments(args.attachments as string[] | undefined, gate.limits.attachmentBytes),
         });
       return { content: [{ type: "text", text: `Draft updated. Draft ID: ${id}` }] };
     }

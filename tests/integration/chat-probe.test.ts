@@ -58,7 +58,7 @@ test("the synthetic card uses the real renderer and component-only content witho
   const input =
     [
       { method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {} } },
-      { method: "resources/read", params: { uri: "ui://mailaster/probe-v3.html" } },
+      { method: "resources/read", params: { uri: "ui://mailaster/probe-v4.html" } },
       { method: "tools/call", params: { name: "preview_card", arguments: {} } },
     ]
       .map((request, id) => JSON.stringify({ jsonrpc: "2.0", id, ...request }))
@@ -75,12 +75,12 @@ test("the synthetic card uses the real renderer and component-only content witho
     cardHtml.split("function render(")[1].split("function decide(")[0],
   );
   const review = result._meta.review;
-  expect(review.to).toHaveLength(36);
+  expect(review.pages).toHaveLength(36);
   expect(review.quote).toContain("原文结束");
-  expect(review.bodies).toEqual(["同学们好！\n\n请在周五前提交。\n谢谢大家！"]);
-  expect(review.title).toContain("模拟");
+  expect(review.pages[0].body).toEqual("同学们好！\n\n请在周五前提交。\n谢谢大家！");
+  expect(review.account).toContain("模拟");
   expect(JSON.stringify(result.content)).not.toContain(review.token);
-  expect(result.structuredContent).toEqual({ mode: "simulation", count: 36, version: 3 });
+  expect(result.structuredContent).toEqual({ mode: "simulation", count: 36, version: 4 });
 });
 
 test("the simulated decision is visible to hosts that only expose structured tool results", () => {

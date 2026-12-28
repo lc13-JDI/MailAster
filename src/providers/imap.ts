@@ -7,8 +7,10 @@ import type { Transporter } from "nodemailer";
 import { prepareDelivery, sendPrepared, type PreparedDelivery, type SmtpResult } from "./delivery.js";
 import { createHash, randomUUID } from "node:crypto";
 import { stripCRLF } from "../security/validation.js";
-import { decode as decodeQuotedPrintable } from "libqp";
+import { decodeAttachment, DownloadLimitError } from "./attachment-stream.js";
+import type { DownloadPart } from "./interface.js";
 import libmime from "libmime";
+import { AttachmentLimitError, MAX_DOWNLOAD_BYTES } from "../security/attachment-limits.js";
 import { MAX_ATTACHMENT_BYTES } from "../security/attachment-loader.js";
 import { decodeImapId, encodeImapId } from "./imap-id.js";
 import { listedFolder } from "./imap-folders.js";
@@ -152,10 +154,11 @@ function collectAttachmentNodes(node: any, out: any[] = []): any[] {
 
 // BODYSTRUCTURE gives transfer-encoded octets. Check the complete section
 // before decoding it, so truncated base64 that happens to decode still fails.
-async function fetchAttachmentBody(imap: ImapFlow, uid: number, part: string, size: number): Promise<Buffer> {
+async function* fetchAttachmentBody(imap: ImapFlow, uid: number, part: string, size: number, signal?: AbortSignal) {
   const chunkSize = 256 * 1024;
   const incomplete = "Incomplete attachment or changed size. Download the part again.";
   async function fetchSection(section: string | { key: string; start: number; maxLength: number }) {
+    signal?.throwIfAborted();
     const msg = await imap.fetchOne(uid, { bodyParts: [section] }, { uid: true });
     const bytes = msg && msg.bodyParts?.get(part);
     if (!msg || msg.uid !== uid || !Buffer.isBuffer(bytes)) throw new Error(incomplete);
@@ -167,10 +170,10 @@ async function fetchAttachmentBody(imap: ImapFlow, uid: number, part: string, si
   if (size <= chunkSize) {
     const bytes = await fetchSection(part);
     if (bytes.length !== size) throw new Error(incomplete);
-    return bytes;
+    yield bytes;
+    return;
   }
 
-  const chunks: Buffer[] = [];
   let received = 0;
   while (true) {
     const maxLength = Math.min(chunkSize, size - received + 1);
@@ -178,11 +181,11 @@ async function fetchAttachmentBody(imap: ImapFlow, uid: number, part: string, si
     if (bytes.length > maxLength || received + bytes.length > size || (!bytes.length && received < size)) {
       throw new Error(incomplete);
     }
-    chunks.push(bytes);
+    if (bytes.length) yield bytes;
     received += bytes.length;
     // If the final response filled the request, check one byte at the next
     // offset to distinguish the true end from an understated size.
-    if (received === size && bytes.length < maxLength) return Buffer.concat(chunks, received);
+    if (received === size && bytes.length < maxLength) return;
   }
 }
 
@@ -838,7 +841,27 @@ export class ImapProvider implements MailProvider {
     }
   }
 
-  async downloadAttachment(messageId: string, attachmentId: string) {
+  // Only draft and forward preparation need a bounded in-memory copy.
+  async downloadAttachment(messageId: string, attachmentId: string, limit?: number) {
+    return this.readAttachment(messageId, attachmentId, limit ?? MAX_ATTACHMENT_BYTES, async (info, chunks) => {
+      const parts: Buffer[] = [];
+      for await (const chunk of chunks) parts.push(chunk);
+      return { ...info, data: Buffer.concat(parts) };
+    }).catch(error => {
+      if (limit !== undefined && error instanceof DownloadLimitError)
+        throw new AttachmentLimitError(limit);
+      throw error;
+    });
+  }
+
+  async streamAttachment<T>(messageId: string, attachmentId: string,
+    consume: (info: DownloadPart, chunks: AsyncIterable<Buffer>) => Promise<T>, signal?: AbortSignal) {
+    return this.readAttachment(messageId, attachmentId, MAX_DOWNLOAD_BYTES, consume, signal);
+  }
+
+  private async readAttachment<T>(messageId: string, attachmentId: string, limit: number,
+    consume: (info: DownloadPart, chunks: AsyncIterable<Buffer>) => Promise<T>, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const { folder, uid, lock } = await this.lockMessage(messageId);
     try {
       const meta = await this.imap.fetchOne(uid, { bodyStructure: true, uid: true }, { uid: true });
@@ -853,28 +876,23 @@ export class ImapProvider implements MailProvider {
         throw new Error(`Attachment "${attachmentId}" not found. Available: ${available}`);
       }
       const size = node.size;
-      if (!Number.isSafeInteger(size) || size < 0 || size > 4 * MAX_ATTACHMENT_BYTES) {
-        throw new Error("Missing or excessive encoded attachment size.");
+      if (!Number.isSafeInteger(size) || size < 0) throw new Error("Missing or excessive encoded attachment size.");
+      if (size > 4 * limit) {
+        throw new DownloadLimitError("Attachment has excessive encoded size. Limit: " + limit / 1048576 + " MiB.");
       }
       const encoding = (node.encoding ?? "7bit").toLowerCase();
       if (!["base64", "quoted-printable", "7bit", "8bit", "binary"].includes(encoding)) {
         throw new Error("Unsupported attachment transfer encoding.");
       }
-      if (!["base64", "quoted-printable"].includes(encoding) && size > MAX_ATTACHMENT_BYTES) {
-        throw new Error("Attachment exceeds the 25 MiB limit.");
+      if (!["base64", "quoted-printable"].includes(encoding) && size > limit) {
+        throw new DownloadLimitError("Attachment exceeds the " + limit / 1048576 + " MiB limit.");
       }
-      const encoded = await fetchAttachmentBody(this.imap, uid, node.part, size);
-      let data: Buffer = encoded;
-      if (encoding === "base64") {
-        const ascii = encoded.toString("latin1").replace(/[\r\n\t ]/g, "");
-        if (ascii.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(ascii)) throw new Error("Invalid base64 attachment.");
-        data = Buffer.from(ascii, "base64");
-      } else if (encoding === "quoted-printable") {
-        data = decodeQuotedPrintable(encoded.toString("latin1"));
-      }
-      if (data.length > MAX_ATTACHMENT_BYTES) throw new Error("Attachment exceeds the 25 MiB limit.");
-      return { filename: attachmentFilename(node) || `attachment-${node.part}`, data,
-        mimeType: nodeMimeType(node) || "application/octet-stream", partId: node.part as string, messageKey: this.messageId(folder, uid) };
+      const bytes = fetchAttachmentBody(this.imap, uid, node.part, size, signal);
+      return await consume({
+        filename: attachmentFilename(node) || `attachment-${node.part}`,
+        mimeType: nodeMimeType(node) || "application/octet-stream",
+        partId: node.part as string, messageKey: this.messageId(folder, uid),
+      }, decodeAttachment(bytes, encoding, limit));
     } finally {
       lock.release();
     }

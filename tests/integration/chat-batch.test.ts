@@ -1,3 +1,4 @@
+import { dispatch } from "../review-fixture.js";
 import { it, expect, vi } from "vitest";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -50,11 +51,8 @@ it("preserves the position and bytes of the inline image in a multipart alternat
     const review = result._meta?.review;
     expect(review, result.content[0].text).toBeDefined();
     expect(review.quote).toMatch(/入口\s*【内嵌图片 1】\s*出口/);
-    expect(review.files).toMatchObject([{ name: "路线.png", cid: true, original: true }]);
-    const receipt = await cards.resolve(
-      { token: review.token, action: "dispatch", bodies: ["修改后的开头"] },
-      new AbortController().signal,
-    );
+    expect(review.pages[0].files).toMatchObject([{ name: "路线.png", cid: true, original: true }]);
+    const receipt = await cards.resolve(dispatch(review, "修改后的开头"), new AbortController().signal);
     expect(receipt.content[0].text).toContain("SMTP accepted");
     const [received] = await fixture.control({ reply_report: true });
     expect(received.body).toMatch(/修改后的开头[\s\S]+入口\s*<img src="cid:guide@example.com"[^>]*>\s*出口/);
@@ -95,13 +93,10 @@ it("delivers the card edit on a saved reply, preserves threading and attachment,
     const review = request._meta?.review;
     expect(review, request.content[0].text).toBeDefined();
     expect(review.quote).toContain("> original thread");
-    expect(review.bodies).toEqual(["原定周五"]);
-    expect(review.files[0]).toMatchObject({ name: "说明.txt", size: 12 });
+    expect(review.pages.map((p: any) => p.body)).toEqual(["原定周五"]);
+    expect(review.pages[0].files[0]).toMatchObject({ name: "说明.txt", size: 12 });
     const edit = "改为周四。\n\n谢谢！";
-    const result = await cards.resolve(
-      { token: review.token, action: "dispatch", bodies: [edit] },
-      new AbortController().signal,
-    );
+    const result = await cards.resolve(dispatch(review, edit), new AbortController().signal);
     expect(result.content[0].text).toContain("SMTP accepted");
     expect(await provider.listDrafts(5)).toHaveLength(0);
     const [received] = await fixture.control({ reply_report: true });
@@ -142,12 +137,11 @@ it("keeps each edited forward introduction with the displayed recipient", async 
       cards,
     )) as any;
     const review = result._meta?.review;
-    expect(review, result.content[0].text).toMatchObject({ to, bodies: individual_bodies });
-    const bodies = ["第一组改到周四", "第二组周五"];
-    const receipt = await cards.resolve(
-      { token: review.token, action: "dispatch", bodies },
-      new AbortController().signal,
+    expect(review.pages, result.content[0].text).toMatchObject(
+      to.map((addr, i) => ({ to: [addr], body: individual_bodies[i] })),
     );
+    const bodies = ["第一组改到周四", "第二组周五"];
+    const receipt = await cards.resolve(dispatch(review, ...bodies), new AbortController().signal);
     expect(receipt.content[0].text.match(/SMTP accepted/g), receipt.content[0].text).toHaveLength(2);
     const copies = await fixture.control({ class_report: true });
     expect(copies).toHaveLength(2);
@@ -239,25 +233,21 @@ it("cancels before a three-person file-based forward, then shares only the edite
     const open = async () => {
       const request = await session.call("forward_email", args, cards);
       const review = (request as any)._meta?.review;
-      expect(review, request.content[0].text).toMatchObject({
-        to: recipients,
-        cc: [],
-        bcc: [],
-        title: "全部发送（3 封）",
-        bodies: ["原定周五"],
-      });
+      expect(review.pages, request.content[0].text).toMatchObject(
+        recipients.map((addr) => ({ to: [addr], cc: [], bcc: [], body: "原定周五" })),
+      );
       expect(review.quote).toContain("合成材料");
-      expect(review.files).toMatchObject([{ name: "check.txt", original: true }]);
+      expect(review.pages[0].files).toMatchObject([{ name: "check.txt", original: true }]);
       return review;
     };
     const signal = new AbortController().signal;
     const first = await open();
-    await cards.resolve({ token: first.token, action: "cancel", bodies: [] }, signal);
+    await cards.resolve({ token: first.token, action: "cancel" }, signal);
     expect(await fixture.control({ class_report: true })).toEqual([]);
     const second = await open();
     expect(second.token).not.toBe(first.token);
     const edited = "改到周四。\n\n谢谢！";
-    const receipt = await cards.resolve({ token: second.token, action: "dispatch", bodies: [edited] }, signal);
+    const receipt = await cards.resolve(dispatch(second, edited), signal);
     expect(receipt.content[0].text.match(/SMTP accepted/g), receipt.content[0].text).toHaveLength(3);
     const copies = await fixture.control({ class_report: true });
     expect(copies.map((entry: string[]) => entry[0]).sort()).toEqual([...recipients].sort());
@@ -291,13 +281,215 @@ it("rechecks a forwarded draft without files after an external edit", async () =
     const review = (result as any)._meta?.review;
     expect(review, result.content[0].text).toBeDefined();
     await provider.updateDraft(id, ["receiver@example.com"], "通知", "第二版");
-    const receipt = await cards.resolve(
-      { token: review.token, action: "dispatch", bodies: ["说明"] },
-      new AbortController().signal,
-    );
+    const receipt = await cards.resolve(dispatch(review, "说明"), new AbortController().signal);
     expect(await fixture.control({ class_report: true })).toEqual([]);
     expect(receipt.content[0].text).not.toContain("SMTP accepted");
   } finally {
+    provider.close();
+    vi.unstubAllEnvs();
+    await fixture.close();
+  }
+}, 30000);
+
+it("delivers one personalized page first and the remainder with additions, replacement and removal", async () => {
+  const { fixture, imap, provider } = await setupMailbox();
+  const path = (n: number) => join(fixture.directory, "文件-" + n + ".txt");
+  const picker = vi.fn().mockResolvedValueOnce(path(4)).mockResolvedValueOnce(path(5));
+  const cards = new CardSession(() => true, 0, picker);
+  try {
+    await fixture.control({ seed: "class" });
+    await imap.connect();
+    for (let i = 1; i <= 5; i++) writeFileSync(path(i), "附件内容" + i);
+    const messages = ["person1@example.com", "receiver@example.com", "person3@example.com"].map((to, i) => ({
+      to,
+      body: "正文" + i,
+      subject: "主题" + i,
+      attachments: [path(i + 1)],
+    }));
+    const session = createToolSession(async () => provider);
+    const request = (await session.call(
+      "send_email",
+      { account: "sender", messages, confirm_new_recipient: true },
+      cards,
+    )) as any;
+    const review = request._meta.review;
+    expect(JSON.stringify(request)).not.toContain(fixture.directory);
+    const signal = new AbortController().signal;
+    const [a, b, c] = dispatch(review).edits;
+    const pick = async (id: string) => {
+      const result = (await cards.resolve({ token: review.token, action: "pick", id }, signal)) as any;
+      expect(JSON.stringify(result.content)).not.toContain(".txt");
+      expect(JSON.stringify(result._meta)).not.toContain(fixture.directory);
+      return result._meta.file.ref;
+    };
+    const replace = await pick(b.id),
+      add = await pick(a.id);
+    const one = (edit: any) => cards.resolve({ token: review.token, action: "send_one", edits: [edit] }, signal);
+    expect((await one({ ...c, files: [replace] })).isError).toBe(true);
+    expect((await one({ ...b, files: [replace, replace] })).isError).toBe(true);
+    expect(await fixture.control({ class_report: true })).toHaveLength(0);
+    const first = (await one({ ...b, subject: "第二封已修改", body: "单独正文", files: [replace] })) as any;
+    expect(await fixture.control({ reply_report: true })).toMatchObject([
+      {
+        subject: "第二封已修改",
+        to: messages[1].to,
+        files: ["附件内容4"],
+        body: expect.stringContaining("单独正文"),
+      },
+    ]);
+    expect(await fixture.control({ class_report: true })).toHaveLength(0);
+    await cards.resolve(
+      {
+        token: first._meta.next.token,
+        action: "dispatch",
+        edits: [
+          { ...a, files: [0, add] },
+          { ...c, files: [] },
+        ],
+      },
+      signal,
+    );
+    expect(await fixture.control({ class_report: true })).toEqual([
+      [messages[0].to, messages[0].to, null, null, expect.stringContaining("正文0"), ["附件内容1", "附件内容5"]],
+      [messages[2].to, messages[2].to, null, null, expect.stringContaining("正文2"), []],
+    ]);
+    expect(await fixture.control({ reply_report: true })).toHaveLength(1);
+    expect(picker).toHaveBeenCalledTimes(2);
+  } finally {
+    cards.close();
+    provider.close();
+    vi.unstubAllEnvs();
+    await fixture.close();
+  }
+}, 30000);
+
+it("preflights a changed last file before sending the first envelope", async () => {
+  const { fixture, imap, provider } = await setupMailbox();
+  const file = join(fixture.directory, "same.txt");
+  const cards = new CardSession(
+    () => true,
+    0,
+    async () => file,
+  );
+  try {
+    await fixture.control({ seed: "class" });
+    await imap.connect();
+    writeFileSync(file, "before");
+    const session = createToolSession(async () => provider);
+    const request = (await session.call(
+      "send_email",
+      {
+        account: "sender",
+        messages: [0, 1].map((i) => ({
+          to: "person" + i + "@example.com",
+          body: "正文" + i,
+          subject: "主题" + i,
+        })),
+        confirm_new_recipient: true,
+      },
+      cards,
+    )) as any;
+    const r = request._meta.review;
+    const signal = new AbortController().signal;
+    const payload = dispatch(r);
+    const selection = (await cards.resolve({ token: r.token, action: "pick", id: r.pages[1].id }, signal)) as any;
+    payload.edits[1].files.push(selection._meta.file.ref);
+    writeFileSync(file, "edited");
+    await cards.resolve(payload, signal);
+    expect(await fixture.control({ class_report: true })).toHaveLength(0);
+  } finally {
+    cards.close();
+    provider.close();
+    vi.unstubAllEnvs();
+    await fixture.close();
+  }
+}, 30000);
+
+it("delivers a complete 100-page review as separate messages in the loopback mailbox", async () => {
+  const { fixture, imap, provider } = await setupMailbox();
+  const cards = new CardSession(() => true, 0);
+  try {
+    await fixture.control({ seed: "class" });
+    await imap.connect();
+    const session = createToolSession(async () => provider);
+    const messages = Array.from({ length: 100 }, (_, i) => ({
+      to: "person" + i + "@example.com",
+      subject: "独立通知 " + i,
+      body: "正文 " + i,
+    }));
+    const request = (await session.call(
+      "send_email",
+      { account: "sender", messages, confirm_new_recipient: true },
+      cards,
+    )) as any;
+    expect(request._meta?.review.pages, request.content[0].text).toHaveLength(100);
+    const receipt = await cards.resolve(dispatch(request._meta.review), new AbortController().signal);
+    expect(receipt.content[0].text.match(/SMTP accepted/g)).toHaveLength(100);
+    const copies = await fixture.control({ class_report: true });
+    expect(copies).toHaveLength(100);
+    copies.forEach(([address, visible, cc, bcc, body]: any[], i: number) => {
+      expect([address, visible, cc, bcc, body.trim()]).toEqual([
+        messages[i].to,
+        messages[i].to,
+        null,
+        null,
+        messages[i].body,
+      ]);
+    });
+  } finally {
+    cards.close();
+    provider.close();
+    vi.unstubAllEnvs();
+    await fixture.close();
+  }
+}, 90000);
+
+it("delivers dropped files only to their selected page, including a multi-chunk attachment", async () => {
+  const { fixture, imap, provider } = await setupMailbox();
+  const cards = new CardSession(() => true, 0);
+  try {
+    await fixture.control({ seed: "class" });
+    await imap.connect();
+    const session = createToolSession(async () => provider);
+    const to = ["person1@example.com", "person2@example.com"];
+    const { review: r } = (
+      (await session.call(
+        "send_email",
+        { account: "sender", to, body: "附件验证", subject: "拖入", confirm_new_recipient: true },
+        cards,
+      )) as any
+    )._meta;
+    const payload = dispatch(r);
+    const signal = new AbortController().signal;
+    const files = ["测试附件".repeat(9000), "第二份文件"];
+    for (const [i, text] of files.entries()) {
+      const data = Buffer.from(text);
+      const ref = "drop-" + String(i).repeat(32);
+      for (let offset = 0; offset < data.length; offset += r.dropBytes) {
+        const chunk = data.subarray(offset, offset + r.dropBytes);
+        const ack = await cards.resolve(
+          {
+            action: "drop",
+            id: r.pages[1].id,
+            token: r.token,
+            drop: { name: "合成" + i + ".txt", size: data.length, offset, bytes: chunk.toString("base64"), ref },
+          },
+          signal,
+        );
+        expect(ack.received).toEqual(offset + chunk.length);
+      }
+      payload.edits[1].files.push(ref);
+    }
+    expect(await fixture.control({ class_report: true })).toEqual([]);
+    await cards.resolve(payload, signal);
+    const result = (await fixture.control({ class_report: true })) as any[];
+    expect(result).toHaveLength(2);
+    expect(result[0][0]).toBe(to[0]);
+    expect(result[0][5]).toEqual([]);
+    expect(result[1][0]).toBe(to[1]);
+    expect(result[1][5]).toEqual(files);
+  } finally {
+    cards.close();
     provider.close();
     vi.unstubAllEnvs();
     await fixture.close();

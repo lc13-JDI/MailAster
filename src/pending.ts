@@ -31,6 +31,7 @@ export interface PendingSend {
   accountEmail?: string;
   accountId?: string;
   configDigest?:string;
+  sendLimits?: import("./security/attachment-limits.js").SendLimits;
   schemaVersion?: number;
   inReplyTo?: string;
   references?: string;
