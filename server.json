@@ -6,12 +6,12 @@
     "url": "https://github.com/lc13-JDI/MailAster",
     "source": "github"
   },
-  "version": "0.1.0-dev.15",
+  "version": "0.1.0-dev.16",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "mailaster",
-      "version": "0.1.0-dev.15",
+      "version": "0.1.0-dev.16",
       "transport": {
         "type": "stdio"
       }

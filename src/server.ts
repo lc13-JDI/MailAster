@@ -151,13 +151,14 @@ export async function serve(factory = createProvider): Promise<void> {
       const enabled=canRender();
       if (enabled && name === cardAction.name) {
         const decision = await cards.resolve(args ?? {}, extra.signal);
-        const { resumeUntil, replacementIds, ...result } = decision;
+        const { resumeUntil, replacementIds, received, ...result } = decision;
         return {
           ...result,
           structuredContent: {
             receipt: result.content[0].text,
             ...(resumeUntil ? { resumeUntil } : {}),
             ...(replacementIds ? { replacementIds } : {}),
+            ...(received !== undefined ? { received } : {}),
           },
         };
       }

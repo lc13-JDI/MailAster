@@ -6,8 +6,10 @@ import type { Attachment } from "./providers/interface.js";
 
 // An index always refers to this page's original files. A picked file is
 // resolved on the server from a private, page-scoped handle, never a UI path.
-export type ReviewedEdit = { subject: string; body: string; files: (number | PendingAttachment)[] };
-export type PickedFile = { id: string; file: PendingAttachment };
+// Dropped bytes are reachable only in the live review, never via a serialized request.
+type ReviewAttachment = PendingAttachment & { readDrop?: () => Buffer };
+export type ReviewedEdit = { subject: string; body: string; files: (number | ReviewAttachment)[] };
+export type PickedFile = { id: string; file: ReviewAttachment };
 export const exactKeys = (v: Record<string, unknown>, keys: string[]) =>
   Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k));
 
@@ -37,8 +39,10 @@ export function parseEdit(s: PendingSend, raw: Record<string, unknown>, picks: M
   return { subject: raw.subject, body: raw.body, files };
 }
 
-export function checkedLocalFile(file: PendingAttachment): Attachment {
-  const loaded = loadAttachmentFromPath(file.path);
+export function checkedLocalFile(file: ReviewAttachment): Attachment {
+  const loaded = file.readDrop
+    ? { filename: file.name, mimeType: file.mimeType ?? "application/octet-stream", data: file.readDrop() }
+    : loadAttachmentFromPath(file.path);
   if (loaded.filename !== file.name || loaded.data.length !== file.size || sha256(loaded.data) !== file.sha256)
     throw Error("Attachment changed since review");
   return loaded;
@@ -46,8 +50,8 @@ export function checkedLocalFile(file: PendingAttachment): Attachment {
 
 export function preflightFiles(s: PendingSend, edit: ReviewedEdit, recipients: string[], checked: Set<string>) {
   for (const ref of edit.files) {
-    const file = typeof ref === "number" ? s.attachments[ref] : ref;
-    if (!file.path) continue; // Draft and forwarded MIME parts are verified by the provider.
+    const file: ReviewAttachment = typeof ref === "number" ? s.attachments[ref] : ref;
+    if (!file.path && !file.readDrop) continue; // Draft and forwarded MIME parts are verified by the provider.
     const key = JSON.stringify([file.path, file.sha256, file.name, file.size]);
     if (checked.has(key)) continue;
     const loaded = checkedLocalFile(file);

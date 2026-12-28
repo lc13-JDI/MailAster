@@ -82,6 +82,15 @@ function startProbe(observe = false, mode: "probe" | "mail" = "probe") {
   runInNewContext(reviewHtml(mode).split("<script>")[1].split("</script>")[0], {
     window,
     parent,
+    crypto: { getRandomValues: (values: Uint8Array) => values.fill(7) },
+    FileReader: class {
+      result = "";
+      onload?: () => void;
+      readAsDataURL(blob: Buffer) {
+        this.result = "data:application/octet-stream;base64," + blob.toString("base64");
+        this.onload?.();
+      }
+    },
     navigator: { userActivation: { isActive: true } },
     document,
     ...window,
@@ -226,6 +235,8 @@ function startMail(age = 0) {
     ...item,
     pages,
     token: "once",
+    dropBytes: 98304,
+    canPick: true,
     renewals: ["next", "later"],
     expires: Date.now() + 300000 - age,
     individual: true,
@@ -342,4 +353,60 @@ it("ends a lost recovery call with a receipt lookup instead of keeping the contr
   v.reply({ resumeUntil: Date.now() + 300000 });
   expect(v.find("查看回执")).toBeDefined();
   expect(v.calls()).toHaveLength(1);
+});
+
+it("restricts drags to the open page, accepts only a trusted file and waits for a complete acknowledgement", async () => {
+  const v = startMail();
+  const zone = () => v.elements.find((el) => el.className === "drop");
+  expect(zone()).toBeUndefined();
+  v.click("逐封审阅 ›");
+  v.click("下一封 ›");
+  const file = { name: "课程.txt", size: 3, slice: () => Buffer.from("ABC") };
+  const drop = (files: object[], isTrusted = true) =>
+    zone().ondrop({ isTrusted, preventDefault() {}, stopPropagation() {}, dataTransfer: { files, items: [] } });
+  await drop([file], false);
+  await drop([{ ...file, size: 25 * 1024 * 1024 }, file]);
+  expect(v.status.textContent).toContain("超过 25 MiB");
+  await drop([]);
+  expect(v.status.textContent).toContain("文件夹");
+  expect(v.calls()).toHaveLength(0);
+  const progress = drop([file]);
+  await vi.waitFor(() => expect(v.calls()).toHaveLength(1));
+  const args = v.calls()[0].params.arguments;
+  expect(args).toMatchObject({
+    id: "abcdef01",
+    action: "drop",
+    drop: { name: file.name, bytes: "QUJD", offset: 0, size: 3 },
+  });
+  expect(v.find("发送本封").disabled).toBe(true);
+  expect(v.find(file.name)).toBeUndefined();
+  v.reply({ received: 3 });
+  await progress;
+  expect(v.find(file.name)).toBeDefined();
+  v.click("‹ 上一封");
+  expect(v.find(file.name)).toBeUndefined();
+  v.click("下一封 ›");
+  v.click("移除");
+  expect(v.find(file.name)).toBeUndefined();
+  v.click("恢复移除的附件");
+  v.click("发送本封");
+  expect(v.calls()[1].params.arguments.edits[0].files).toEqual([args.drop.ref]);
+});
+it("does not include interrupted drops and preserves the picker fallback", async () => {
+  const v = startMail();
+  v.click("逐封审阅 ›");
+  const zone = () => v.elements.find((e) => e.className === "drop");
+  const pending = zone().ondrop({
+    isTrusted: true,
+    preventDefault() {},
+    stopPropagation() {},
+    dataTransfer: { files: [{ name: "未完成.txt", size: 2, slice: () => Buffer.from("ab") }] },
+  });
+  await vi.waitFor(() => expect(v.calls()).toHaveLength(1));
+  v.reply({ received: 1 });
+  await pending;
+  expect(v.find("未完成.txt")).toBeUndefined();
+  expect(v.status.textContent).toContain("未添加");
+  zone().onclick({ isTrusted: true });
+  expect(v.calls()[1].params.arguments.action).toBe("pick");
 });

@@ -4,12 +4,19 @@
 
 ## 当前检查点
 
-### dev.15 候选版 · [#9 分页审阅](https://github.com/lc13-JDI/MailAster/issues/9) · [PR #10](https://github.com/lc13-JDI/MailAster/pull/10)
+### dev.16 候选版 · [#9 分页审阅](https://github.com/lc13-JDI/MailAster/issues/9) · [PR #10](https://github.com/lc13-JDI/MailAster/pull/10)
+
+- [x] **S5、S5a、S6**　支持将多个文件拖入当前邮件。离线浏览器在 760 像素浅色和 328 像素深色窗口验证拖入、分块接收、翻页、移除与恢复。回环 IMAP/SMTP 逐字节核对第二封的两个附件，第一封无附件。覆盖无效文件、传输中断、跨页引用、超时恢复及取消释放。
+- [x] **构建与回归**　macOS arm64、Node 22.23.1，执行 `npm ci --ignore-scripts --offline --no-audit --no-fund`、`npm run build`、`npm test -- --reporter=dot`，68 个文件、882 项通过。
+- [x] **S8 隔离安装**　`node scripts/pack-local.mjs` 独立打包与发布构建的 worker 摘要一致。`node scripts/verify-local-install.mjs --codex` 验证从 dev.13 升级至 dev.16、16 个工具、重连和卸载保留元数据。
+- [ ] **签名与真人验收**　`node scripts/build-local-release.mjs reuse` 返回 2。待本人签署 dev.16 后，在 Codex 中一并验证 Finder 拖入、点击选件、取消零投递、超时恢复、排除已提交项和简短回执。日常插件及公开安装包仍为 dev.13。
+
+### dev.15 测试版
 
 - [x] **S5、S5a、S6**　复现 dev.14 超过 15 分钟只剩灰色按钮。新增超时说明、恢复审阅、重新生成未提交项和可展开的简短回执。验证编辑及已选附件保留、已提交页排除、旧编号不可用、并发点击仅创建一批、主动取消或回执异常不得恢复。
 - [x] **构建与回归**　macOS arm64、Node 22.23.1，执行 `npm ci --ignore-scripts --offline --no-audit --no-fund`、`npm run build`、`npm test -- --reporter=dot`，67 个文件、856 项通过。离线浏览器模拟宿主在 760 像素浅色和 328 像素深色窗口验证超时、文案保留、回执折叠。仅使用合成数据。
 - [x] **S8 隔离安装**　`scripts/verify-local-install.mjs --codex` 从 dev.13 升级至 dev.15 开发包，16 个工具、重连、卸载保留元数据均通过。独立打包与发布构建的 worker 摘要一致。
-- [ ] **签名与真人验收**　`node scripts/build-local-release.mjs reuse` 返回 2。需本人签署新程序，在真实 Codex 中复核失效提示、恢复后的编辑和简短回执。日常插件及公开安装包仍为 dev.13。
+- [x] **验收安排**　此版未单独签署，超时和回执改动随 dev.16 一起验收。
 
 ### dev.14 测试版
 
@@ -17,7 +24,7 @@
 - [x] **S5、S5a、S6**　已用合成数据验证两封相同邮件单独编辑，三封不同邮件先发第二封再发剩余，替换、移除及添加附件，36 人和 100 人逐一收件。覆盖过期后重新核验、取消、断线、重复操作、附件变化、停发和未知回执。离线浏览器模拟了组件通信、翻页、统一编辑、深色模式和 328 像素窄窗口。系统选件脚本通过编译。
 - [x] **S8 隔离安装**　`npm run pack:local` 的临时开发包与 `node scripts/build-local-release.mjs reuse` 生成的 worker 摘要一致。`node scripts/verify-local-install.mjs --codex <开发包> --previous distribution/mailaster-0.1.0-dev.13.tgz` 在独立 Codex 配置中验证升级、16 个工具、重连、卸载保留账号元数据及移除临时注册。
 - [x] **签名候选包**　本人签名后 `node scripts/build-local-release.mjs reuse` 通过，worker 与独立重建一致，启动器与 dev.13 相同。`scripts/verify-local-install.mjs --codex` 用签名包复核隔离升级、16 个工具、重连和卸载。`--bound` 在两次独立连接中匹配全部四个原绑定，临时注册已移除。
-- [x] **桌面实测**　Codex 连接签名包后，一批三封超时取消，零投递。另一批三封独立新信均由发信服务器接受，核对时一封已归档，两封归档待核对。实际收件与系统附件选择器未单独核实。已恢复原项目配置，新连接仅加载日常版 dev.13。
+- [x] **桌面实测**　Codex 连接签名包后，一批三封超时取消，零投递。另一批三封独立新信均由发信服务器接受。首次确认一封已归档，随后用 `archive-check` 只读复查，其余两封在已发送文件夹中各有一份匹配副本。实际收件与系统附件选择器未单独核实。已恢复原项目配置，新连接仅加载日常版 dev.13。
 
 ### dev.13 分发版
 

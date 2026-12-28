@@ -443,3 +443,55 @@ it("delivers a complete 100-page review as separate messages in the loopback mai
     await fixture.close();
   }
 }, 90000);
+
+it("delivers dropped files only to their selected page, including a multi-chunk attachment", async () => {
+  const { fixture, imap, provider } = await setupMailbox();
+  const cards = new CardSession(() => true, 0);
+  try {
+    await fixture.control({ seed: "class" });
+    await imap.connect();
+    const session = createToolSession(async () => provider);
+    const to = ["person1@example.com", "person2@example.com"];
+    const { review: r } = (
+      (await session.call(
+        "send_email",
+        { account: "sender", to, body: "附件验证", subject: "拖入", confirm_new_recipient: true },
+        cards,
+      )) as any
+    )._meta;
+    const payload = dispatch(r);
+    const signal = new AbortController().signal;
+    const files = ["测试附件".repeat(9000), "第二份文件"];
+    for (const [i, text] of files.entries()) {
+      const data = Buffer.from(text);
+      const ref = "drop-" + String(i).repeat(32);
+      for (let offset = 0; offset < data.length; offset += r.dropBytes) {
+        const chunk = data.subarray(offset, offset + r.dropBytes);
+        const ack = await cards.resolve(
+          {
+            action: "drop",
+            id: r.pages[1].id,
+            token: r.token,
+            drop: { name: "合成" + i + ".txt", size: data.length, offset, bytes: chunk.toString("base64"), ref },
+          },
+          signal,
+        );
+        expect(ack.received).toEqual(offset + chunk.length);
+      }
+      payload.edits[1].files.push(ref);
+    }
+    expect(await fixture.control({ class_report: true })).toEqual([]);
+    await cards.resolve(payload, signal);
+    const result = (await fixture.control({ class_report: true })) as any[];
+    expect(result).toHaveLength(2);
+    expect(result[0][0]).toBe(to[0]);
+    expect(result[0][5]).toEqual([]);
+    expect(result[1][0]).toBe(to[1]);
+    expect(result[1][5]).toEqual(files);
+  } finally {
+    cards.close();
+    provider.close();
+    vi.unstubAllEnvs();
+    await fixture.close();
+  }
+}, 30000);

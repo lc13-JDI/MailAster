@@ -63,6 +63,11 @@ textarea,pre{white-space:pre-wrap;line-height:1.65}
 textarea{resize:vertical;min-height:128px;display:block}
 input.subject{font-weight:550}
 .file{gap:5px;padding:6px 8px;border-radius:8px;background:var(--soft);margin-bottom:6px}
+button.drop{display:flex;gap:12px;align-items:center;text-align:left;border:1px dashed var(--accent);padding:13px 15px;width:100%;margin:5px 0;background:transparent}
+.drop .plus{border-radius:50%;width:30px;height:30px;background:var(--mint);display:grid;place-items:center;font-size:19px;line-height:1}
+.drop strong,.drop small{display:block}.drop strong{font-size:14px}.drop small{font-weight:400;margin-top:2px}
+button.drop.over,button.drop.uploading{background:var(--mint);border-style:solid;opacity:1}
+.drop.over .plus{background:var(--accent);color:var(--mint)}
 .grow{flex:1;min-width:90px}
 summary{font-weight:550;padding:8px 0;color:var(--accent)}
 pre{font-family:inherit;overflow:auto;max-height:230px;font-size:13px}
@@ -143,6 +148,7 @@ function render(r) {
     common = null,
     byDiff = true;
   let receipt = "",
+    uploadNote = "",
     previousId = "",
     phase = "",
     countdown;
@@ -241,7 +247,9 @@ function render(r) {
         });
       }
     }
-    if (!p.files.length) add("small", "无附件　", area);
+    const canDrop =
+      r.canPick && Number.isSafeInteger(r.dropBytes) && r.dropBytes > 0 && typeof FileReader === "function";
+    if (!p.files.length && !canDrop) add("small", "无附件　", area);
     if (p.removed?.length)
       button(area, "恢复移除的附件", () => {
         const total = [...p.files, ...p.removed].reduce((n, f) => n + f.size, 0);
@@ -253,8 +261,113 @@ function render(r) {
         p.removed = [];
         draw();
       });
-    if (r.canPick) button(area, "＋ 添加附件", (e) => pick(e, p));
+    if (canDrop) dropZone(area, p);
+    else if (r.canPick) button(area, "＋ 添加附件", (e) => pick(e, p));
     if (p.files.length) add("small", "请核对文件内容，避免附带名单或私人信息。", area);
+  }
+  function dropZone(area, p) {
+    const zone = button(area, "", (e) => pick(e, p), "drop");
+    zone.setAttribute("aria-label", "添加附件，拖入文件或点击选择");
+    const icon = add("span", "＋", zone, "plus");
+    icon.setAttribute("aria-hidden", "true");
+    const info = add("span", "", zone, "grow");
+    const prompt = add("strong", "拖入文件或点击选择", info);
+    const hint = add("small", "仅本封 · 合计 ≤ 25 MiB", info);
+    const reset = () => {
+      zone.className = "drop";
+      prompt.textContent = "拖入文件或点击选择";
+    };
+    zone.ondragenter = zone.ondragover = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (busy || finished || currentPhase() !== "active" || !Array.from(e.dataTransfer?.types || []).includes("Files"))
+        return;
+      e.dataTransfer.dropEffect = "copy";
+      zone.className = "drop over";
+      prompt.textContent = "松开以添加到本封";
+    };
+    zone.ondragleave = (e) => {
+      if (!zone.contains(e.relatedTarget)) reset();
+    };
+    zone.ondrop = async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      reset();
+      // A system drop is a trusted DragEvent, but may not grant transient
+      // activation. Only file import uses this path. Sending always requires a click.
+      if (!e.isTrusted || busy || finished || page !== p || !r.token) return;
+      if (currentPhase() !== "active") return draw();
+      const files = Array.from(e.dataTransfer?.files || []);
+      const items = Array.from(e.dataTransfer?.items || []).filter((i) => i.kind === "file");
+      if (!files.length || items.some((i) => i.webkitGetAsEntry?.()?.isDirectory)) {
+        statusLine.textContent = "请拖入文件，或点击选择。暂不支持文件夹和链接。";
+        return;
+      }
+      if (files.some((f) => !f.size || f.webkitRelativePath || !f.name)) {
+        statusLine.textContent = "请移除空文件或文件夹后重试。";
+        return;
+      }
+      if (r.individual && files.some((f) => /\.eml$/i.test(f.name))) {
+        statusLine.textContent = "逐封发送不支持原始邮件文件，请移除 .eml 后重试。";
+        return;
+      }
+      const total = p.files.concat(files).reduce((sum, f) => sum + f.size, 0);
+      if (total > 25 * 1024 * 1024) {
+        statusLine.textContent = "本封附件合计超过 25 MiB，本次未添加。";
+        return;
+      }
+      busy = true;
+      lock();
+      zone.className = "drop uploading";
+      statusLine.textContent = "";
+      let count = 0;
+      try {
+        for (const file of files) {
+          const ref =
+            "drop-" +
+            Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, "0")).join("");
+          prompt.textContent = "正在添加 " + (count + 1) + " / " + files.length;
+          for (let offset = 0; offset < file.size; offset += r.dropBytes) {
+            const end = Math.min(offset + r.dropBytes, file.size);
+            hint.textContent = file.name + " · " + Math.floor((100 * offset) / file.size) + "%";
+            const bytes = await readChunk(file.slice(offset, end));
+            if (currentPhase() !== "active") throw Error();
+            const drop = { ref, name: file.name, size: file.size, offset, bytes };
+            const result = await new Promise((resolve) =>
+              call(tools.action, { action: "drop", token: r.token, id: p.id, drop }, resolve, 15000),
+            );
+            if (result?.isError || result?.structuredContent?.received !== end) throw Error();
+          }
+          p.files.push({ ref, group: ref, name: file.name, size: file.size });
+          p.modified = true;
+          count++;
+        }
+        statusLine.textContent = "已添加 " + count + " 个附件。";
+      } catch {
+        statusLine.textContent =
+          (count ? "已添加 " + count + " 个附件，其余文件未添加。" : "未添加附件。") + "请核对文件名，或点击选择。";
+      } finally {
+        busy = false;
+        if (currentPhase() !== "active")
+          uploadNote = "本次拖入成功 " + count + " / " + files.length + " 个，请恢复后核对附件。";
+        draw();
+      }
+    };
+  }
+  function readChunk(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      const timeout = setTimeout(() => reader.abort(), 15000);
+      reader.onload = () => {
+        clearTimeout(timeout);
+        resolve(reader.result.split(",")[1]);
+      };
+      reader.onerror = reader.onabort = () => {
+        clearTimeout(timeout);
+        reject(Error("File read failed"));
+      };
+      reader.readAsDataURL(blob);
+    });
   }
   function trusted(e) {
     return e.isTrusted && navigator.userActivation?.isActive && !busy && !finished;
@@ -449,6 +562,7 @@ function render(r) {
         ? "原审阅已结束。只会重新生成未提交的邮件，不会自动发送。"
         : "发送已暂停。恢复后可继续编辑，点击发送才会投递。",
     );
+    if (uploadNote) add("p", uploadNote, main, "warning");
     if (ended) add("small", "仅限原会话，最多保留 24 小时。");
     const info = add("details");
     add("summary", "查看这 " + list.length + " 封邮件", info);
@@ -637,7 +751,10 @@ function render(r) {
             page = pages.slice(i + 1).find((p) => !p.done) || remaining()[0];
             statusLine.textContent =
               receipt.split("\n").find((line) => line.startsWith(i + 1 + ". ")) || receiptText(result);
-          } else statusLine.textContent = receiptText(result);
+          } else {
+            statusLine.textContent = uploadNote || receiptText(result);
+            uploadNote = "";
+          }
           draw();
           return;
         }
@@ -650,6 +767,15 @@ function render(r) {
       action === "renew" ? 15000 : undefined,
     );
   }
+  // Do not navigate to a file dropped outside an individual attachment area.
+  function outsideDrop(e) {
+    if (!Array.from(e.dataTransfer?.types || []).includes("Files")) return;
+    e.preventDefault();
+    if (e.type === "drop" && !busy && !finished && phase === "active")
+      statusLine.textContent = "请将文件拖到对应邮件的附件框中。";
+  }
+  addEventListener("dragover", outsideDrop);
+  addEventListener("drop", outsideDrop);
   let progressEpoch = -1;
   clock = setInterval(tick, 1000);
   draw();
@@ -677,7 +803,7 @@ function readWidgetMetadata(metadata) {
 window.addEventListener("openai:set_globals", (e) => readWidgetMetadata(e.detail?.globals?.toolResponseMetadata));
 post(
   "ui/initialize",
-  { protocolVersion: "2026-01-26", appInfo: { name: "mailaster-review", version: "3.0.0" }, appCapabilities: {} },
+  { protocolVersion: "2026-01-26", appInfo: { name: "mailaster-review", version: "4.0.0" }, appCapabilities: {} },
   1,
 );
 setTimeout(() => {

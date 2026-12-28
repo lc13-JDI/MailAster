@@ -1,3 +1,4 @@
+import { ReviewDrop, dropBytes, dropSchema } from "./review-drop.js";
 import { reviewHtml, reviewTiming } from "./review-ui.js";
 import { randomBytes } from "node:crypto";
 import type { PendingSend, PendingAttachment } from "./pending.js";
@@ -11,7 +12,7 @@ import { sha256 } from "./providers/delivery.js";
 import type { ReviewHost } from "./review-host.js";
 
 export const resource = {
-  uri: "ui://mailaster/review-v3.html",
+  uri: "ui://mailaster/review-v4.html",
   name: "MailAster 邮件审阅",
   mimeType: "text/html;profile=mcp-app",
 };
@@ -22,7 +23,8 @@ export const cardAction = {
     type: "object" as const,
     properties: {
       token: { type: "string" },
-      action: { enum: ["cancel", "dispatch", "send_one", "pick", "renew"] },
+      action: { enum: ["cancel", "dispatch", "send_one", "pick", "drop", "renew"] },
+      drop: dropSchema,
       id: { type: "string" },
       edits: {
         type: "array",
@@ -62,10 +64,17 @@ type Card = {
   renewals: string[];
   privateRecipients: string[];
   picks: Map<string, PickedFile>;
+  drops: ReviewDrop;
   lastSubmission: number;
   choosing?: boolean;
 };
-type LiveCard = { card: Card; expires: number; release: () => void; endReview: () => void; ended: boolean };
+type LiveCard = {
+  card: Card;
+  expires: number;
+  release: (preserve?: boolean) => void;
+  endReview: () => void;
+  ended: boolean;
+};
 const { lifetime, gracePeriod, recoveryWindow } = reviewTiming;
 const key = () => randomBytes(32).toString("hex");
 const text = (value: string): ToolResult => ({ content: [{ type: "text", text: value }] });
@@ -94,7 +103,9 @@ export class CardSession {
   }
   private issue(card: Card, token = key()) {
     const expires = Date.now() + lifetime;
-    const release = () => {
+    const release = (preserve = false) => {
+      if (preserve) card.drops.interrupt();
+      else card.drops.close();
       this.cards.delete(token);
       clearTimeout(timer);
       clearTimeout(discard);
@@ -149,6 +160,7 @@ export class CardSession {
       signal,
       decided: new Set(),
       picks: new Map(),
+      drops: new ReviewDrop(snapshot.length),
       lastSubmission: 0,
       continuations,
       renewals: [...renewals],
@@ -191,6 +203,7 @@ export class CardSession {
           quote: s.quote,
           html: s.html,
           canPick: !!this.chooseFile,
+          dropBytes,
           warning: [s.warning, s.reason === "untrusted-read" ? "读过陌生来信，请核实收件人。" : ""]
             .filter(Boolean)
             .join(" "),
@@ -229,7 +242,9 @@ export class CardSession {
   async resolve(
     args: Record<string, unknown>,
     signal: AbortSignal,
-  ): Promise<ToolResult & { _meta?: Record<string, unknown>; resumeUntil?: number; replacementIds?: string[] }> {
+  ): Promise<
+    ToolResult & { _meta?: Record<string, unknown>; resumeUntil?: number; replacementIds?: string[]; received?: number }
+  > {
     const { token, action, edits } = args;
     if (typeof token !== "string" || !this.connected() || signal.aborted) return denied();
     const live = this.cards.get(token);
@@ -252,11 +267,13 @@ export class CardSession {
     const pending = items.filter((s) => !decided.has(s.id));
     if (action === "renew" && exactKeys(args, ["token", "action"])) {
       if (Date.now() < expires) return denied();
-      release();
       let replacementIds: string[] | undefined;
       if (live.ended) {
         const fresh = this.reviews.recreate(items, decided);
-        if (!fresh) return denied();
+        if (!fresh) {
+          release();
+          return denied();
+        }
         const ids = new Map(pending.map((p, index) => [p.id, fresh[index].id]));
         for (const [ref, pick] of card.picks) {
           const id = ids.get(pick.id);
@@ -268,9 +285,11 @@ export class CardSession {
         decided.clear();
         replacementIds = fresh.map((p) => p.id);
       } else if (!this.reviews.recheck(items, decided)) {
+        release();
         this.reviews.abandon(items);
         return denied();
       }
+      release(true);
       const next = this.issue(card, card.renewals.shift());
       return {
         ...text(replacementIds ? "已生成新卡片，请重新审阅。" : "已恢复审阅，请确认后发送。"),
@@ -280,6 +299,17 @@ export class CardSession {
       };
     }
     if (live.ended || expires <= Date.now()) return denied();
+    if (action === "drop" && exactKeys(args, ["token", "action", "id", "drop"])) {
+      const page = pending.find((p) => p.id === args.id);
+      if (!page) return denied();
+      try {
+        const received = card.drops.accept(args.drop, page.id, !!page.batch, card.picks);
+        return { ...text("已接收附件数据。"), received };
+      } catch {
+        card.drops.interrupt();
+        return { ...text("未添加文件。请检查文件名、大小，或点击选择文件。"), isError: true };
+      }
+    }
     if (action === "pick" && exactKeys(args, ["token", "action", "id"])) {
       const page = pending.find((p) => p.id === args.id);
       return page ? this.pick(token, live, page, signal) : denied();
@@ -304,17 +334,23 @@ export class CardSession {
     } catch {
       return denied();
     }
-    release(); // Consume synchronously, before any await, including double clicks.
-    const result = await this.reviews.open(items, getProvider, AbortSignal.any([signal, card.signal]), step);
-    if (step.continueReview) {
-      if (!this.connected() || card.signal.aborted || signal.aborted) this.reviews.abandon(items);
-      else {
-        card.lastSubmission = step.lastSubmission;
-        const next = this.issue(card, card.continuations.get(selected[0].id));
-        return { ...result, resumeUntil: next.expires, _meta: { next } };
+    release(true); // Consume before awaiting a submission, keeping its file data live.
+    let continued = false;
+    try {
+      const result = await this.reviews.open(items, getProvider, AbortSignal.any([signal, card.signal]), step);
+      if (step.continueReview) {
+        if (!this.connected() || card.signal.aborted || signal.aborted) this.reviews.abandon(items);
+        else {
+          card.lastSubmission = step.lastSubmission;
+          const next = this.issue(card, card.continuations.get(selected[0].id));
+          continued = true;
+          return { ...result, resumeUntil: next.expires, _meta: { next } };
+        }
       }
+      return result;
+    } finally {
+      if (!continued) card.drops.close();
     }
-    return result;
   }
 }
 
