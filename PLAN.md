@@ -4,6 +4,15 @@
 
 ## 当前检查点
 
+### dev.14 候选版 · [#9 分页审阅](https://github.com/lc13-JDI/MailAster/issues/9)
+
+- [x] **构建和回归**　在 macOS arm64、Node 22.23.1、npm 10.9.8 上使用 `npm ci --ignore-scripts --offline --no-audit --no-fund`、`npm run build`、`npm test -- --reporter=dot`，67 个文件、838 项通过。协议测试使用本机回环端口。
+- [x] **S5、S5a、S6**　已用合成数据验证两封相同邮件单独编辑，三封不同邮件先发第二封再发剩余，替换、移除及添加附件，36 人和 100 人逐一收件。覆盖过期后重新核验、取消、断线、重复操作、附件变化、停发和未知回执。离线浏览器模拟了组件通信、翻页、统一编辑、深色模式和 328 像素窄窗口。系统选件脚本通过编译。
+- [x] **S8 隔离安装**　`npm run pack:local` 的临时开发包与 `node scripts/build-local-release.mjs reuse` 生成的 worker 摘要一致。`node scripts/verify-local-install.mjs --codex <开发包> --previous distribution/mailaster-0.1.0-dev.13.tgz` 在独立 Codex 配置中验证升级、16 个工具、重连、卸载保留账号元数据及移除临时注册。
+- [ ] **真人验收**　`reuse` 返回 2，需要发布者核对摘要并签名。待用签名候选包在 Codex 桌面聊天核验选件、取消零投递、三封不同内容及逐封回执，分别确认归档、收件和草稿清理。日常插件与公开安装器仍用 dev.13。其他客户端未开放投递。
+
+### dev.13 分发版
+
 以下结果来自 dev.13 发布验收。测试平台为 Apple 芯片 Mac、Node.js 22.23.1 和 npm 10。
 
 - [x] **构建与测试**　按锁文件执行 `npm ci --ignore-scripts --offline --no-audit --no-fund`、`npm run build`。排除嵌套检出和全局附件目录对测试的影响后，`npm test -- --reporter=dot` 通过 67 个文件、819 项测试。

@@ -1,3 +1,4 @@
+import { checkedLocalFile, type ReviewedEdit } from "./review-edits.js";
 import { checkPrivateCopy } from "./batch.js";
 import { composeReviewed, isFudan, senderName } from "./fudan-web.js";
 import { sourceFiles } from "./conversation.js";
@@ -160,7 +161,7 @@ async function finishDelivery(state: Submission, provider: MailProvider, part?: 
 
 // Called only with a live session's snapshot. No CLI route accepts a review or a delivery ID.
 export async function deliverReviewed(spec: PendingSend, digest: string, deps: CliDeps,
-  review: (snapshot: PendingSend) => Promise<string | undefined>, active: () => boolean): Promise<number> {
+  review: (snapshot: PendingSend) => Promise<string | ReviewedEdit | undefined>, active: () => boolean): Promise<number> {
   const print = deps.print ?? (() => {});
   const now = deps.now ?? Date.now;
   if (spec.schemaVersion !== 2) throw new Error("Legacy request. Queue the message again for a version-bound review.");
@@ -203,8 +204,8 @@ export async function deliverReviewed(spec: PendingSend, digest: string, deps: C
     print("Cancelled. No message was sent.");
     return 1;
   }
-  if (!active() || typeof edited !== "string" || edited.length > 500000) throw Error("Review expired or disconnected.");
-  spec = { ...spec, body: edited };
+  if (!active() || (typeof edited === "string" ? edited : edited.body).length > 500000) throw Error("Review expired or disconnected.");
+  spec = typeof edited === "string" ? { ...spec, body: edited } : { ...spec, subject:edited.subject, body:edited.body };
   if (hiddenCharacterCount(spec)) throw Error("Edited body contains hidden characters.");
   if (spec.action.kind==="sendDraft") {
     const source = await provider.readMessage(spec.action.draftId);
@@ -212,6 +213,16 @@ export async function deliverReviewed(spec: PendingSend, digest: string, deps: C
     if (remote.specs.length !== spec.attachments.length || remote.specs.some((a,i)=>a.sha256!==spec.attachments[i].sha256 || a.name!==spec.attachments[i].name || a.mimeType!==spec.attachments[i].mimeType || a.cid!==spec.attachments[i].cid))
       throw Error("Draft attachments changed. Review again.");
     attachments = remote.files;
+  }
+  // Verify the original draft and forward before applying the selection.
+  // Original MIME parts and user-picked files must stay in the displayed order.
+  if (typeof edited !== "string") {
+    const originals = attachments ?? [];
+    attachments = edited.files.map(ref => {
+      if (typeof ref !== "number") return checkedLocalFile(ref);
+      if (!originals[ref]) throw Error("Original attachment unavailable");
+      return originals[ref];
+    });
   }
   const composed = composeReviewed(spec.body,spec.quote,!!spec.html,attachments,spec.webQuote);
   const raw = buildRawMimeMessage({
@@ -236,6 +247,9 @@ export async function deliverReviewed(spec: PendingSend, digest: string, deps: C
     if (digest !== readPendingWithDigest(spec.id)?.digest) throw new Error("The request changed or disappeared while you were approving.");
     if (isDraft) await checkedDraft(spec, provider);
     else localAttachments(spec);
+    if (typeof edited !== "string") {
+      for (const ref of edited.files) if (typeof ref !== "number") checkedLocalFile(ref);
+    }
     if (spec.action.kind === "forward" && spec.action.sourceDraftFingerprint) {
       const live = await provider.draftFingerprint?.(spec.action.messageId);
       if (live !== spec.action.sourceDraftFingerprint) throw Error("Forwarded draft changed. Reopen it before forwarding.");

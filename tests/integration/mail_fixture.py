@@ -492,7 +492,7 @@ if __name__ == "__main__":
                     cid="<guide@example.com>", filename="路线.png", disposition="inline")
                 append("sender@example.com", "INBOX", msg.as_bytes())
             if request.get("seed") == "class":
-                USERS.update(f"person{i}@example.com" for i in range(36))
+                USERS.update(f"person{i}@example.com" for i in range(100))
                 msg = EmailMessage(policy=policy.SMTP)
                 msg["From"] = "office@example.com"
                 msg["To"] = "sender@example.com, class@example.com"
@@ -502,7 +502,7 @@ if __name__ == "__main__":
                 append("sender@example.com", "INBOX", msg.as_bytes())
             if request.get("class_report"):
                 copies = []
-                for i in range(36):
+                for i in range(100):
                     address = f"person{i}@example.com"
                     for _, _, raw, _ in mailboxes[address, "INBOX"]:
                         msg = BytesParser(policy=policy.SMTP).parsebytes(raw)

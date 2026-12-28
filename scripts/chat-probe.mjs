@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-const uri = "ui://mailaster/probe-v3.html";
+const uri = "ui://mailaster/probe-v4.html";
 const resource = { uri, name: "MailAster 预览", mimeType: "text/html;profile=mcp-app" };
 const addresses = Array.from({ length: 36 }, (_, i) => "student" + (i + 1) + "@example.com").join("\n");
 const body = "同学们好！\n\n请在周五前提交。\n谢谢大家！";
@@ -35,21 +35,27 @@ const tools = [
       type: "object",
       properties: {
         token: { type: "string" },
-        bodies: { type: "array", items: { type: "string" }, maxItems: 1 },
-        action: { enum: ["dispatch", "cancel"] },
+        edits: { type: "array", items: { type: "object" }, maxItems: 36 },
+        action: { enum: ["dispatch", "send_one", "renew", "cancel"] },
       },
-      required: ["token", "action", "bodies"],
+      required: ["token", "action"],
       additionalProperties: false,
     },
     _meta: { ui: { visibility: ["app"] }, "openai/visibility": "private", "openai/widgetAccessible": true },
   },
 ].map((t) => ({ ...t, annotations: attrs }));
 const pending = new Map();
-const tokens = new Set();
+const tokens = new Map();
+function issue(remaining) {
+  const token = randomUUID();
+  tokens.set(token, remaining);
+  setTimeout(() => tokens.delete(token), 900000).unref();
+  return { token, expires: Date.now() + 300000 };
+}
 const send = (data) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...data }) + "\n");
 const message = (text, meta = {}) => ({
   content: [{ type: "text", text }],
-  structuredContent: meta.review ? { mode: "simulation", count: 36, version: 3 } : { receipt: text },
+  structuredContent: meta.review ? { mode: "simulation", count: 36, version: 4 } : { receipt: text },
   _meta: meta,
 });
 function report(action, edited = "") {
@@ -82,16 +88,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply({
       protocolVersion: p.protocolVersion,
       capabilities: { tools: {}, resources: {} },
-      serverInfo: { name: "mailaster-probe", version: "3" },
+      serverInfo: { name: "mailaster-probe", version: "4" },
     });
   } else if (method === "tools/list") reply({ tools });
   else if (method === "resources/list") reply({ resources: [resource] });
   else if (method === "resources/templates/list") reply({ resourceTemplates: [] });
   else if (method === "resources/read" && p.uri === uri) reply({ contents: [{ ...resource, text: page }] });
   else if (method === "tools/call" && p.name === "preview_card") {
-    const token = randomUUID();
-    tokens.add(token);
-    setTimeout(() => tokens.delete(token), 300000).unref();
     reply(
       message(
         "仅演示 · 无投递。客户端能力 " +
@@ -100,37 +103,47 @@ for await (const line of createInterface({ input: process.stdin })) {
           Object.keys(capabilities?.extensions || {}).join(","),
         {
           review: {
-            token,
-            expires: Date.now() + 300000,
+            ...issue(36),
             id: randomUUID().slice(0, 8),
-            account: "模拟测试 3 · 不会寄出",
+            account: "模拟测试 4 · 不会寄出",
             from: "demo@example.com",
             individual: true,
-            to: addresses.split("\n"),
-            cc: [],
-            bcc: [],
-            subject: "课程通知",
-            files: [{ name: "说明.txt", size: 36, original: true }],
-            bodies: [body],
+            pages: addresses.split("\n").map((address, i) => ({
+              id: String(i),
+              to: [address],
+              cc: [],
+              bcc: [],
+              body,
+              subject: "课程通知",
+              files: [{ ref: 0, group: 0, name: "说明.txt", size: 36, original: true }],
+            })),
             quote,
-            title: "模拟全部发送（36 封）",
           },
         },
       ),
     );
   } else if (method === "tools/call" && p.name === "probe_result") {
     const a = p.arguments ?? {};
+    const remaining = tokens.get(a.token);
     const valid = tokens.delete(a.token);
-    const dispatch =
-      a.action === "dispatch" && Array.isArray(a.bodies) && a.bodies.length === 1 && typeof a.bodies[0] === "string";
-    const outcome = !valid ? message("已失效") : dispatch ? report("ok", a.bodies[0]) : report("cancel");
+    const dispatch = ["dispatch", "send_one"].includes(a.action) && typeof a.edits?.[0]?.body === "string";
+    const outcome = !valid
+      ? message("已失效")
+      : a.action === "renew"
+        ? message("模拟核验 · 零投递")
+        : dispatch
+          ? report("ok", a.edits[0].body)
+          : report("cancel");
+    if (valid && a.action === "renew") outcome._meta.next = issue(remaining);
+    if (valid && dispatch && a.action === "send_one" && remaining > 1)
+      outcome._meta.next = issue(remaining - 1);
     // Optional local test evidence. Only fixed labels and aggregate counts,
     // never the component token, host arguments or the user's actual edits.
     const dir = process.env.MAILASTER_PROBE_REPORT_DIR;
     if (dir) {
       try {
         const summary = {
-          version: 3,
+          version: 4,
           receipt: outcome.structuredContent.receipt,
           ui: !!capabilities?.extensions?.["io.modelcontextprotocol/ui"],
         };

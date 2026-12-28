@@ -1,3 +1,4 @@
+import { dispatch } from "./review-fixture.js";
 import { it, expect, vi, afterEach } from "vitest";
 import { JSONRPCMessageSchema } from "@modelcontextprotocol/sdk/types.js";
 import { runInNewContext } from "node:vm";
@@ -34,7 +35,7 @@ it("keeps the review capability out of visible content and consumes it once", as
   expect(result).toMatchObject({ structuredContent: { status: "awaiting-human", reviewId: item.id, count: 1 } });
   expect(JSON.stringify((result as any).structuredContent)).not.toMatch(/token|@|script|正文/);
   expect(cardHtml).not.toContain(item.subject);
-  const send = { token, action: "dispatch", bodies: ["周四"] };
+  const send = dispatch(result._meta!.review, "周四");
   for (const bad of [{ ...send, token: item.id }, { approved: true }, { ...send, to: ["other@example.com"] }])
     expect((await session.resolve(bad, signal)).isError).toBe(true);
   expect(open).not.toHaveBeenCalled();
@@ -54,8 +55,19 @@ function startProbe(observe = false) {
   const status = { textContent: "" };
   const append = () => {};
   const document = {
-    body: { offsetHeight: 510 },
-    getElementById: (id: string) => (id === "status" ? status : { append }),
+    body: { scrollHeight: 510 },
+    getElementById: (id: string) =>
+      id === "status"
+        ? status
+        : {
+            append,
+            replaceChildren() {
+              elements.length = 0;
+            },
+            querySelectorAll() {
+              return elements;
+            },
+          },
     createElement(tag: string) {
       const el = { tag, append, setAttribute() {} };
       elements.push(el);
@@ -68,6 +80,7 @@ function startProbe(observe = false) {
   runInNewContext(reviewHtml("probe").split("<script>")[1].split("</script>")[0], {
     window,
     parent,
+    navigator: { userActivation: { isActive: true } },
     document,
     ...window,
     ResizeObserver: observe
@@ -78,6 +91,8 @@ function startProbe(observe = false) {
           observe() {}
         }
       : undefined,
+    setInterval() {},
+    clearInterval() {},
     setTimeout(cb: () => void) {
       timers.push(cb);
     },
@@ -124,8 +139,7 @@ it.each(["standard", "mcp_tool_result", "call_tool_result"])("renders only a pri
     ...item,
     title: "模拟提交",
     token: "synthetic",
-    files: [],
-    bodies: [item.body],
+    pages: [{ ...item, files: [] }],
     expires: Date.now() + 300000,
   };
   const result = { _meta: { review } };
@@ -135,4 +149,58 @@ it.each(["standard", "mcp_tool_result", "call_tool_result"])("renders only a pri
   else view.emit("openai:set_globals", { detail: { globals: { toolResponseMetadata: { [bridge]: result } } } });
   expect(view.elements.filter((el) => el.tag === "textarea").map((el) => el.value)).toEqual([item.body]);
   expect(view.posts.some((p) => p.method === "tools/call")).toBe(false);
+});
+
+it("pages through drafts and handles a structured-only single receipt before sending the remainder", () => {
+  const view = startProbe();
+  const pages = ["alpha", "beta", "gamma"].map((id, i) => ({
+    id,
+    continuation: "after-" + id,
+    to: [id + "@example.com"],
+    cc: [],
+    bcc: [],
+    body: "正文" + i,
+    subject: "主题" + i,
+    files: [{ name: "通知.txt", size: 9, ref: 0, group: i }],
+  }));
+  const review = { ...item, token: "private", pages, individual: true, expires: Date.now() + 300000 };
+  const receive = (data: any) => view.emit("message", { data });
+  receive({ method: "ui/notifications/tool-result", params: { _meta: { review } } });
+  const element = (label: string) => view.elements.find((el) => el.textContent === label);
+  const click = (name: string, trusted = true) => element(name).onclick({ isTrusted: trusted });
+  click("逐封审阅 ›");
+  click("下一封 ›");
+  for (const [tag, value] of [
+    ["input", "新标题"],
+    ["textarea", "修改后\n\n第二封"],
+  ]) {
+    const field = view.elements.find((el) => el.tag === tag);
+    field.value = value;
+    field.oninput();
+  }
+  click("移除");
+  click("‹ 上一封");
+  expect(view.elements.find((el) => el.tag === "input").value).toBe("主题0");
+  click("下一封 ›");
+  expect(view.elements.find((el) => el.tag === "input").value).toBe("新标题");
+  click("模拟发送本封", false);
+  const calls = () => view.posts.filter((m) => m.method === "tools/call");
+  expect(calls()).toHaveLength(0);
+  click("模拟发送本封");
+  expect(calls()[0].params.arguments).toEqual({
+    token: "private",
+    action: "send_one",
+    edits: [{ id: "beta", subject: "新标题", body: "修改后\n\n第二封", files: [] }],
+  });
+  receive({
+    id: calls()[0].id,
+    result: { structuredContent: { receipt: "2. beta SMTP accepted", resumeUntil: Date.now() + 300000 } },
+  });
+  expect(view.elements.find((el) => el.tag === "input").value).toBe("主题2");
+  click("返回总览 (2 封)");
+  click("模拟发送剩余 2 封");
+  const rest = calls()[1].params.arguments;
+  expect(rest.token).toBe("after-beta");
+  expect(rest.edits.map((p: any) => p.id)).toEqual(["alpha", "gamma"]);
+  expect(rest.edits.map((p: any) => p.files)).toEqual([[0], [0]]);
 });

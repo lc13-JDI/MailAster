@@ -1,3 +1,4 @@
+import { dispatch, pageEdits } from "./review-fixture.js";
 import { vi, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -68,7 +69,7 @@ it.each(["qq", "163", "fudan"])("requires the same card even for self on %s", as
   const cards = new CardSession(() => true, 0);
   const result = (await session().call("send_email", { ...args, to: ["sender@example.com"] }, cards)) as any;
   const { token } = result._meta.review;
-  const stop = { token, action: "cancel", bodies: [] };
+  const stop = { token, action: "cancel" };
   const signal = new AbortController().signal;
   expect((await cards.resolve(stop, signal)).content[0].text).toContain("取消");
   expect((await cards.resolve({ ...stop, action: "dispatch", bodies: ["text"] }, signal)).isError).toBe(true);
@@ -97,7 +98,7 @@ it.each(["timeout", "disconnect", "tamper", "list", "attachment", "abort", "clos
       cards,
       ac.signal,
     )) as any;
-    const { id, token } = result._meta.review;
+    const { id } = result._meta.review;
     if (reason === "timeout") vi.advanceTimersByTime(300001);
     if (reason === "disconnect") live = false;
     if (reason === "abort") ac.abort();
@@ -111,7 +112,7 @@ it.each(["timeout", "disconnect", "tamper", "list", "attachment", "abort", "clos
       config.accounts.test.smtpPort = 587;
       writeFileSync(file, JSON.stringify(config));
     }
-    await cards.resolve({ token, action: "dispatch", bodies: ["已核对"] }, new AbortController().signal);
+    await cards.resolve(dispatch(result._meta.review, "已核对"), new AbortController().signal);
     expect(submit).not.toHaveBeenCalled();
     cards.close();
   },
@@ -120,7 +121,7 @@ it("stops the rest on lost DATA, including after restart", async () => {
   submit.mockRejectedValueOnce(Error("lost DATA"));
   const cards = new CardSession(() => true, 0);
   const result = (await session().call("send_email", args, cards)) as any;
-  const action = { action: "dispatch", token: result._meta.review.token, bodies: ["周四\n\n请确认"] };
+  const action = dispatch(result._meta.review, "周四\n\n请确认");
   const signal = new AbortController().signal;
   const receipt = await cards.resolve(action, signal);
   expect(receipt.content[0].text).toContain("SMTP unknown");
@@ -130,13 +131,13 @@ it("stops the rest on lost DATA, including after restart", async () => {
   expect((await new CardSession(() => true).resolve(action, signal)).isError).toBe(true);
   expect(submit).toHaveBeenCalledTimes(1);
 });
-it("makes status available immediately and records all expired copies without a send", async () => {
+it("reports pending mail through the recheck window and cancels abandoned copies", async () => {
   vi.useFakeTimers();
   const cards = new CardSession(() => true, 0);
   const result = (await session().call("send_email", args, cards)) as any;
   const { id } = result._meta.review;
   expect(report(id).match(/尚未提交/g)).toHaveLength(3);
-  vi.advanceTimersByTime(300001);
+  vi.advanceTimersByTime(900001);
   expect(report(id).match(/cancelled/g)).toHaveLength(3);
   expect(submit).not.toHaveBeenCalled();
 });
@@ -144,14 +145,14 @@ it.each(["before", "during"])("honors a stop from a different session %s deliver
   const cards = new CardSession(() => true, 0);
   const other = new CardSession(() => true, 0);
   const result = (await session().call("send_email", args, cards)) as any;
-  const { id, token } = result._meta.review;
+  const { id } = result._meta.review;
   if (stage === "before") other.reviews.stop(id);
   else
     submit.mockImplementationOnce(async (wire) => {
       other.reviews.stop(id);
       return { status: "accepted", accepted: wire.envelope.to, rejected: [] };
     });
-  await cards.resolve({ token, action: "dispatch", bodies: ["中文"] }, new AbortController().signal);
+  await cards.resolve(dispatch(result._meta.review, "中文"), new AbortController().signal);
   const accepted = stage === "before" ? 0 : 1;
   expect(submit).toHaveBeenCalledTimes(accepted);
   expect(report(id).match(/cancelled/g)).toHaveLength(3 - accepted);
@@ -177,10 +178,7 @@ it("identifies a rejected shared recipient by position without exposing the list
   submit.mockImplementationOnce(async () => ({ status: "partial", accepted: [to[0], to[2]], rejected: [to[1]] }));
   const cards = new CardSession(() => true, 0);
   const result = (await session().call("send_email", { ...args, delivery: "shared" }, cards)) as any;
-  const r = await cards.resolve(
-    { action: "dispatch", token: result._meta.review.token, bodies: ["中文"] },
-    new AbortController().signal,
-  );
+  const r = await cards.resolve(dispatch(result._meta.review, "中文"), new AbortController().signal);
   expect(r.content[0].text).toContain("SMTP partial");
   expect(r.content[0].text).toContain("拒绝序号 2");
   expect(r.content[0].text).not.toContain("@");
@@ -190,12 +188,9 @@ it("keeps a rejected recipient distinct, retains the per-person edits and takes 
   submit.mockImplementationOnce(async (wire) => ({ status: "rejected", accepted: [], rejected: wire.envelope.to }));
   const cards = new CardSession(() => true);
   const result = (await session().call("send_email", { ...args, individual_bodies: edits }, cards)) as any;
-  expect(result._meta.review.bodies).toEqual(edits);
+  expect(pageEdits(result._meta.review).map((p) => p.body)).toEqual(edits);
   const start = Date.now();
-  const r = await cards.resolve(
-    { action: "dispatch", token: result._meta.review.token, bodies: edits },
-    new AbortController().signal,
-  );
+  const r = await cards.resolve(dispatch(result._meta.review, ...edits), new AbortController().signal);
   expect(Date.now() - start).toBeGreaterThanOrEqual(12000);
   expect(r.content[0].text).toContain("SMTP rejected");
   expect(submit).toHaveBeenCalledTimes(3);
@@ -209,36 +204,203 @@ it("submits only the reviewed Fudan reply edit with the Chinese sender, original
   writeFileSync(path, JSON.stringify(bindings));
   const id = "<initial@example.net>";
   const source = {
-    id:"parent", from:"同学 <friend@example.net>", to:["sender@example.com"], cc:[], bcc:[],
-    subject:"讨论", date:"2026-03-01T01:10:00Z", rfcMessageId:id,
-    bodyIsHtml:true, body:"<div>中文原信</div><div><br></div><div>末段</div>", attachments:[],
+    id: "parent",
+    from: "同学 <friend@example.net>",
+    to: ["sender@example.com"],
+    cc: [],
+    bcc: [],
+    subject: "讨论",
+    date: "2026-03-01T01:10:00Z",
+    rfcMessageId: id,
+    bodyIsHtml: true,
+    body: "<div>中文原信</div><div><br></div><div>末段</div>",
+    attachments: [],
   };
-  const testSession = createToolSession(async () => ({
-    type:"imap", readMessage:vi.fn().mockResolvedValue(source),
-    getReplyHeaders:async()=>({inReplyTo:id,references:id}), submitPrepared:submit,
-  }) as unknown as MailProvider);
+  const testSession = createToolSession(
+    async () =>
+      ({
+        type: "imap",
+        readMessage: vi.fn().mockResolvedValue(source),
+        getReplyHeaders: async () => ({ inReplyTo: id, references: id }),
+        submitPrepared: submit,
+      }) as unknown as MailProvider,
+  );
   const cards = new CardSession(() => true, 0);
-  const result = await testSession.call("reply_email",{account,message_id:"parent",body:"换掉这句话"},cards) as any;
+  const result = (await testSession.call(
+    "reply_email",
+    { account, message_id: "parent", body: "换掉这句话" },
+    cards,
+  )) as any;
   const review = result._meta.review;
   expect(review.from).toBe("林小雨 <sender@example.com>");
   expect(review.quote).toContain("中文原信");
-  expect(review.bodies).toEqual(["换掉这句话"]);
+  expect(pageEdits(review).map((p) => p.body)).toEqual(["换掉这句话"]);
   expect(submit).not.toHaveBeenCalled();
-  await cards.resolve({token:review.token, action:"dispatch", bodies:["已编辑 <确认>"]},new AbortController().signal);
+  await cards.resolve(dispatch(review, "已编辑 <确认>"), new AbortController().signal);
   expect(submit).toHaveBeenCalledTimes(1);
   const wire = submit.mock.calls[0][0];
-  expect(wire.envelope).toEqual({from:"sender@example.com",to:["friend@example.net"]});
-  const raw=wire.raw.toString();
-  expect(raw).toContain("From: =?utf-8?B?"+Buffer.from("林小雨").toString("base64")+"?= <sender@example.com>");
-  expect(raw).toContain("To: =?utf-8?B?"+Buffer.from("同学").toString("base64")+"?= <friend@example.net>");
-  expect(raw).toContain("In-Reply-To: "+id);
-  expect(raw).toContain("References: "+id);
-  const parts=raw.split("Content-Transfer-Encoding: base64\r\n\r\n").slice(1)
-    .map(part=>Buffer.from(part.split("\r\n--")[0],"base64").toString());
+  expect(wire.envelope).toEqual({ from: "sender@example.com", to: ["friend@example.net"] });
+  const raw = wire.raw.toString();
+  expect(raw).toContain("From: =?utf-8?B?" + Buffer.from("林小雨").toString("base64") + "?= <sender@example.com>");
+  expect(raw).toContain("To: =?utf-8?B?" + Buffer.from("同学").toString("base64") + "?= <friend@example.net>");
+  expect(raw).toContain("In-Reply-To: " + id);
+  expect(raw).toContain("References: " + id);
+  const parts = raw
+    .split("Content-Transfer-Encoding: base64\r\n\r\n")
+    .slice(1)
+    .map((part) => Buffer.from(part.split("\r\n--")[0], "base64").toString());
   expect(parts).toHaveLength(2);
   expect(parts[0]).toContain("已编辑 <确认>");
   expect(parts[1]).toContain("<div>已编辑 &lt;确认&gt;</div>");
   expect(parts[1]).toContain("<div>中文原信</div><div><br></div><div>末段</div>");
   expect(parts.join("")).not.toContain("换掉这句话");
+  cards.close();
+});
+
+const separate = {
+  account,
+  confirm_new_recipient: true,
+  messages: to.map((address, i) => ({ to: address, subject: "meeting-" + i, body: "note-" + i })),
+};
+const signal = new AbortController().signal;
+it("sends page two once, then only the two remaining edited envelopes", async () => {
+  const cards = new CardSession(() => true, 0);
+  const result = (await session().call("send_email", separate, cards)) as any;
+  const r = result._meta?.review;
+  expect(r?.pages, result.content[0].text).toHaveLength(3);
+  expect(r.pages.map((p: any) => p.to)).toEqual(to.map((address) => [address]));
+  const [a, b, c] = pageEdits(r);
+  const first = { token: r.token, action: "send_one", edits: [{ ...b, subject: "changed", body: "changed body" }] };
+  for (const p of r.pages) {
+    expect((await cards.resolve({ ...first, token: p.continuation }, signal)).isError).toBe(true);
+    expect(JSON.stringify([result.content, result.structuredContent])).not.toContain(p.continuation);
+  }
+  const receipt = (await cards.resolve(first, signal)) as any;
+  expect(submit).toHaveBeenCalledTimes(1);
+  const next = receipt._meta.next;
+  expect(next.token).not.toBe(r.token);
+  expect(next.token).toBe(r.pages[1].continuation);
+  expect(receipt.resumeUntil).toBe(next.expires);
+  expect(JSON.stringify(receipt.content)).not.toContain(next.token);
+  expect((await cards.resolve(first, signal)).isError).toBe(true);
+  for (const edits of [[a], [a, b], [c, a], [a, a]]) {
+    expect((await cards.resolve({ token: next.token, action: "dispatch", edits }, signal)).isError).toBe(true);
+  }
+  await cards.resolve({ token: next.token, action: "dispatch", edits: [a, c] }, signal);
+  expect(submit.mock.calls.map(([wire]) => wire.envelope.to)).toEqual([[to[1]], [to[0]], [to[2]]]);
+  expect(submit.mock.calls[0][0].raw.toString()).toContain("changed body");
+  expect(report(r.id).match(/SMTP accepted/g)).toHaveLength(3);
+  cards.close();
+});
+
+it("refuses conflicting, mixed, incomplete and oversized mailings before creating a review", async () => {
+  const cards = new CardSession(() => true, 0);
+  const tool = session();
+  const duplicate = { ...separate.messages[1], to: to[0].toUpperCase() };
+  for (const request of [
+    { ...separate, messages: [separate.messages[0], duplicate] },
+    { ...separate, subject: "ambiguous" },
+    { ...separate, messages: [...separate.messages, { to: "last@example.com" }] },
+    { ...separate, messages: [{ ...separate.messages[1], cc: to }] },
+    { ...separate, messages: Array.from({ length: 101 }, (_, i) => ({ ...duplicate, to: "s" + i + "@example.com" })) },
+    { ...separate, messages: [separate.messages[0], { ...separate.messages[2], body: to[0] }] },
+    { ...separate, messages: [] },
+    { ...separate, confirm_new_recipient: false },
+  ]) {
+    expect((await tool.call("send_email", request, cards)).isError).toBe(true);
+  }
+  expect(submit).not.toHaveBeenCalled();
+  cards.close();
+});
+
+it("checks the entire daily allowance and keeps receive-only accounts out of the new route", async () => {
+  const cards = new CardSession(() => true, 0);
+  const path = join(root, "accounts.json");
+  const settings = JSON.parse(readFileSync(path, "utf8"));
+  settings.accounts.test.dailySendLimit = 2;
+  writeFileSync(path, JSON.stringify(settings));
+  const tool = session();
+  expect((await tool.call("send_email", separate, cards)).isError).toBe(true);
+  save("fudan-mail");
+  expect((await tool.call("send_email", separate, cards)).isError).toBe(true);
+  expect(submit).not.toHaveBeenCalled();
+  cards.close();
+});
+
+it("locks after five minutes, rotates on manual recheck and never dispatches during renewal", async () => {
+  vi.useFakeTimers();
+  const cards = new CardSession(() => true, 0);
+  const r = ((await session().call("send_email", separate, cards)) as any)._meta.review;
+  vi.advanceTimersByTime(300001);
+  expect((await cards.resolve(dispatch(r), signal)).isError).toBe(true);
+  const refreshed = (await cards.resolve({ action: "renew", token: r.token }, signal)) as any;
+  expect(refreshed._meta.next.token).not.toBe(r.token);
+  expect((await cards.resolve(dispatch(r), signal)).isError).toBe(true);
+  expect(submit).not.toHaveBeenCalled();
+  await cards.resolve({ token: refreshed._meta.next.token, action: "cancel" }, signal);
+  expect(report(r.id).match(/cancelled/g)).toHaveLength(3);
+  cards.close();
+});
+
+it.each(["subject", "body", "file", "envelope", "id", "legacy"])(
+  "rejects invalid %s for the final page without delivering the first",
+  async (kind) => {
+    const cards = new CardSession(() => true, 0);
+    const r = ((await session().call("send_email", separate, cards)) as any)._meta.review;
+    const click = dispatch(r) as any;
+    const end = click.edits[2];
+    if (kind === "subject") end.subject = "bad\r\nBcc: other@example.com";
+    if (kind === "body") end.body = "private " + to[0];
+    if (kind === "file") end.files = ["/unknown/file"];
+    if (kind === "envelope") end.to = ["other@example.com"];
+    if (kind === "id") end.id = click.edits[0].id;
+    if (kind === "legacy") {
+      delete click.edits;
+      click.bodies = ["shared"];
+    }
+    await cards.resolve(click, signal);
+    expect(submit).not.toHaveBeenCalled();
+    cards.close();
+  },
+);
+
+it("keeps a known rejection separate, then cancels the unsent pages", async () => {
+  submit.mockImplementationOnce(async (wire) => ({ status: "rejected", accepted: [], rejected: wire.envelope.to }));
+  const cards = new CardSession(() => true, 0);
+  const r = ((await session().call("send_email", separate, cards)) as any)._meta.review;
+  const single = (await cards.resolve({ token: r.token, action: "send_one", edits: [pageEdits(r)[1]] }, signal)) as any;
+  await cards.resolve({ token: single._meta.next.token, action: "cancel" }, signal);
+  expect(report(r.id)).toContain("SMTP rejected");
+  expect(report(r.id).match(/cancelled/g)).toHaveLength(2);
+  expect(submit).toHaveBeenCalledTimes(1);
+  cards.close();
+});
+
+it("stops on an unknown single submission and never issues another action", async () => {
+  submit.mockRejectedValueOnce(new Error("timeout"));
+  const cards = new CardSession(() => true, 0);
+  const r = ((await session().call("send_email", separate, cards)) as any)._meta.review;
+  const single = await cards.resolve({ token: r.token, action: "send_one", edits: [pageEdits(r)[2]] }, signal);
+  expect(single._meta).toBeUndefined();
+  expect(report(r.id)).toContain("SMTP unknown");
+  expect(report(r.id).match(/cancelled/g)).toHaveLength(2);
+  expect(submit).toHaveBeenCalledTimes(1);
+  cards.close();
+});
+
+it.each(["qq", "163", "fudan"])("edits only one of two originally identical copies on %s", async (preset) => {
+  save(preset);
+  const cards = new CardSession(() => true, 0);
+  const r = ((await session().call("send_email", { ...args, to: to.slice(0, 2) }, cards)) as any)._meta.review;
+  expect(r.pages.map((p: any) => p.to)).toEqual([[to[0]], [to[1]]]);
+  const action = dispatch(r);
+  action.edits[1].body = "Friday only";
+  action.edits[1].subject = "Group B";
+  await cards.resolve(action, signal);
+  const raw = submit.mock.calls.map(([wire]) => wire.raw.toString());
+  expect(raw).toHaveLength(2);
+  expect(raw[0]).not.toContain("Friday only");
+  expect(raw[1]).toContain("Subject: Group B");
+  expect(raw[1]).toContain("Friday only");
   cards.close();
 });
