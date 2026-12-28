@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { type PendingSend, pendingDir, readPendingWithDigest } from "./pending.js";
+import { type PendingSend, pendingDir, readPendingWithDigest, queueSend, isExpired } from "./pending.js";
+import { randomUUID } from "node:crypto";
 import { cancelSubmission, readSubmission } from "./submissions.js";
 import { deliverReviewed, hiddenCharacterCount } from "./cli.js";
 import { checkPrivateCopy, readRecipients, listDigest } from "./batch.js";
@@ -19,6 +20,7 @@ export { desktopHost } from "./review-host.js";
 export interface CardStep {
   decided: Set<string>;
   edits: Map<string, ReviewedEdit>;
+  privateRecipients?: string[];
   lastSubmission: number;
   continueReview?: boolean;
 }
@@ -96,25 +98,55 @@ export class ChatReviews {
   abandon(items: PendingSend[]) {
     if (this.reserved.delete(items[0].id)) cancelRemaining(freeze(items));
   }
-  recheck(items: PendingSend[], decided: Set<string>): boolean {
+  recheck(items: PendingSend[], decided: Set<string>, cancelled = false): boolean {
     try {
       const head = items[0];
       const config = JSON.stringify(new AccountManager().getAccount(head.account));
       const list = head.recipientFile;
       return (
         this.connected() &&
-        this.reserved.has(head.id) &&
+        (cancelled ? !this.reserved.has(head.id) : this.reserved.has(head.id)) &&
         activeProfile() === "full" &&
         !existsSync(manifest(head.id) + ".stop") &&
         head.configDigest === sha256(Buffer.from(config)) &&
         (!list || list.digest === listDigest(readRecipients(list.path))) &&
         JSON.stringify(reviewIds(head.id)) === JSON.stringify(items.map((s) => s.id)) &&
-        freeze(items).every(
-          ({ spec, digest }) => decided.has(spec.id) || readPendingWithDigest(spec.id)?.digest === digest,
-        )
+        freeze(items).every(({ spec, digest }) => {
+          const receipt = readSubmission(spec.id);
+          if (decided.has(spec.id)) return ["accepted", "partial", "rejected"].includes(receipt?.status ?? "");
+          if (isExpired(spec)) return false;
+          if (!cancelled) return !receipt && readPendingWithDigest(spec.id)?.digest === digest;
+          return (
+            !readPendingWithDigest(spec.id) &&
+            receipt?.id === spec.id &&
+            receipt.account === spec.account &&
+            receipt.accountId === spec.accountId &&
+            receipt.status === "cancelled" &&
+            !receipt.accepted.length
+          );
+        })
       );
     } catch {
       return false;
+    }
+  }
+  // Only the live component has the original snapshot. A receipt, an old
+  // review ID or an on-disk request cannot reconstruct a review on its own.
+  recreate(items: PendingSend[], decided: Set<string>) {
+    if (!this.recheck(items, decided, true)) return;
+    const unsent = items.filter((s) => !decided.has(s.id));
+    if (!unsent.length) return;
+    const fresh: PendingSend[] = [];
+    const batchId = randomUUID();
+    try {
+      for (const [index, { id, createdAt, schemaVersion, batch, ...spec }] of unsent.entries()) {
+        fresh.push(queueSend({ ...spec, ...(batch ? { batch: { id: batchId, index, size: unsent.length } } : {}) }));
+      }
+      this.reserve(fresh);
+      return fresh;
+    } catch {
+      cancelRemaining(freeze(fresh));
+      return;
     }
   }
   stop(id: string) {
@@ -200,7 +232,7 @@ export class ChatReviews {
         }
       }
       if (!current() || Date.now() >= deadline) return reply("已取消或审阅失效，未发送。");
-      const recipients = items.flatMap((s) => s.to);
+      const recipients = step?.privateRecipients ?? items.flatMap((s) => s.to);
       const preflight = new Set<string>();
       for (const { spec } of selected) {
         const edit = edits.get(spec.id)!;

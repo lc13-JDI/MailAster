@@ -151,8 +151,15 @@ export async function serve(factory = createProvider): Promise<void> {
       const enabled=canRender();
       if (enabled && name === cardAction.name) {
         const decision = await cards.resolve(args ?? {}, extra.signal);
-        const { resumeUntil, ...result } = decision;
-        return { ...result, structuredContent: { receipt: result.content[0].text, ...(resumeUntil ? {resumeUntil} : {}) } };
+        const { resumeUntil, replacementIds, ...result } = decision;
+        return {
+          ...result,
+          structuredContent: {
+            receipt: result.content[0].text,
+            ...(resumeUntil ? { resumeUntil } : {}),
+            ...(replacementIds ? { replacementIds } : {}),
+          },
+        };
       }
       const result = await session.call(name, (args ?? {}) as Record<string, unknown>,enabled?cards:undefined,extra.signal);
       const ms = Date.now() - startedAt;

@@ -1,4 +1,4 @@
-import { reviewHtml } from "./review-ui.js";
+import { reviewHtml, reviewTiming } from "./review-ui.js";
 import { randomBytes } from "node:crypto";
 import type { PendingSend, PendingAttachment } from "./pending.js";
 import type { MailProvider } from "./providers/interface.js";
@@ -11,7 +11,7 @@ import { sha256 } from "./providers/delivery.js";
 import type { ReviewHost } from "./review-host.js";
 
 export const resource = {
-  uri: "ui://mailaster/review-v2.html",
+  uri: "ui://mailaster/review-v3.html",
   name: "MailAster 邮件审阅",
   mimeType: "text/html;profile=mcp-app",
 };
@@ -59,13 +59,14 @@ type Card = {
   signal: AbortSignal;
   decided: Set<string>;
   continuations: Map<string, string>;
+  renewals: string[];
+  privateRecipients: string[];
   picks: Map<string, PickedFile>;
   lastSubmission: number;
   choosing?: boolean;
 };
-type LiveCard = { card: Card; expires: number; release: () => void };
-const lifetime = 300000;
-const gracePeriod = 600000;
+type LiveCard = { card: Card; expires: number; release: () => void; endReview: () => void; ended: boolean };
+const { lifetime, gracePeriod, recoveryWindow } = reviewTiming;
 const key = () => randomBytes(32).toString("hex");
 const text = (value: string): ToolResult => ({ content: [{ type: "text", text: value }] });
 function describeFile(a: PendingAttachment, ref: number | string, group: number | string) {
@@ -96,22 +97,34 @@ export class CardSession {
     const release = () => {
       this.cards.delete(token);
       clearTimeout(timer);
-      card.signal.removeEventListener("abort", expire);
+      clearTimeout(discard);
+      card.signal.removeEventListener("abort", forget);
     };
-    const expire = () => {
+    const forget = () => {
       release();
       this.reviews.abandon(card.items);
     };
-    // After five minutes the only available actions are recheck and cancel.
-    // Ten more minutes without a human decision discard the remaining requests.
-    const timer = setTimeout(expire, lifetime + gracePeriod);
+    // End the real requests at 15 minutes. Keep only a bounded, in-memory
+    // option to prepare new IDs. A user cancellation never enters this state.
+    const endReview = () => {
+      if (live.ended) return;
+      live.ended = true;
+      if (!this.reviews.recheck(card.items, card.decided)) release();
+      this.reviews.abandon(card.items);
+    };
+    const live = { card, expires, release, endReview, ended: false };
+    const timer = setTimeout(endReview, lifetime + gracePeriod);
+    const discard = setTimeout(forget, recoveryWindow);
     timer.unref();
-    card.signal.addEventListener("abort", expire, { once: true });
-    this.cards.set(token, { card, expires, release });
+    discard.unref();
+    card.signal.addEventListener("abort", forget, { once: true });
+    this.cards.set(token, live);
     return { token, expires };
   }
   async open(items: PendingSend[], getProvider: Provider, signal: AbortSignal) {
     const s = items[0];
+    // Cap retained snapshots without blocking an active review.
+    if (this.cards.size >= 16) [...this.cards.values()].find((live) => live.ended)?.release();
     if (
       !s ||
       items.length > 100 ||
@@ -127,6 +140,9 @@ export class CardSession {
     // the widget an inactive successor for each page. The server activates
     // exactly one only after that page has a definitive submission receipt.
     const continuations = new Map(snapshot.map((item) => [item.id, key()]));
+    // Pre-issue inactive successors for bridges that omit private metadata on
+    // component calls. Only the private card sees them, never the status tool.
+    const renewals = Array.from({ length: 32 }, key);
     const handle = this.issue({
       items: snapshot,
       getProvider,
@@ -135,6 +151,8 @@ export class CardSession {
       picks: new Map(),
       lastSubmission: 0,
       continuations,
+      renewals: [...renewals],
+      privateRecipients: snapshot.flatMap((item) => item.to),
     });
     const groups = new Map<string, number>();
     const pages = items.map((item) => ({
@@ -163,6 +181,7 @@ export class CardSession {
       _meta: {
         review: {
           ...handle,
+          renewals,
           id: s.id,
           account: s.account,
           from: s.from,
@@ -210,12 +229,19 @@ export class CardSession {
   async resolve(
     args: Record<string, unknown>,
     signal: AbortSignal,
-  ): Promise<ToolResult & { _meta?: Record<string, unknown>; resumeUntil?: number }> {
+  ): Promise<ToolResult & { _meta?: Record<string, unknown>; resumeUntil?: number; replacementIds?: string[] }> {
     const { token, action, edits } = args;
     if (typeof token !== "string" || !this.connected() || signal.aborted) return denied();
     const live = this.cards.get(token);
-    if (!live || live.card.signal.aborted || live.card.choosing || live.expires + gracePeriod <= Date.now())
+    if (
+      !live ||
+      live.card.signal.aborted ||
+      live.card.choosing ||
+      Date.now() >= live.expires - lifetime + recoveryWindow
+    )
       return denied();
+    if (Date.now() >= live.expires + gracePeriod) live.endReview();
+    if (this.cards.get(token) !== live) return denied();
     const { card, release, expires } = live;
     const { items, decided, getProvider } = card;
     if (action === "cancel" && exactKeys(args, ["token", "action"])) {
@@ -225,14 +251,35 @@ export class CardSession {
     }
     const pending = items.filter((s) => !decided.has(s.id));
     if (action === "renew" && exactKeys(args, ["token", "action"])) {
+      if (Date.now() < expires) return denied();
       release();
-      if (!this.reviews.recheck(items, decided)) {
+      let replacementIds: string[] | undefined;
+      if (live.ended) {
+        const fresh = this.reviews.recreate(items, decided);
+        if (!fresh) return denied();
+        const ids = new Map(pending.map((p, index) => [p.id, fresh[index].id]));
+        for (const [ref, pick] of card.picks) {
+          const id = ids.get(pick.id);
+          if (id) pick.id = id;
+          else card.picks.delete(ref);
+        }
+        card.continuations = new Map(fresh.map((p, i) => [p.id, card.continuations.get(pending[i].id)!]));
+        card.items = fresh;
+        decided.clear();
+        replacementIds = fresh.map((p) => p.id);
+      } else if (!this.reviews.recheck(items, decided)) {
         this.reviews.abandon(items);
         return denied();
       }
-      return { ...text("已重新核验，请确认后发送。"), _meta: { next: this.issue(card) } };
+      const next = this.issue(card, card.renewals.shift());
+      return {
+        ...text(replacementIds ? "已生成新卡片，请重新审阅。" : "已恢复审阅，请确认后发送。"),
+        resumeUntil: next.expires,
+        replacementIds,
+        _meta: { next: { ...next, replacementIds } },
+      };
     }
-    if (expires <= Date.now()) return denied();
+    if (live.ended || expires <= Date.now()) return denied();
     if (action === "pick" && exactKeys(args, ["token", "action", "id"])) {
       const page = pending.find((p) => p.id === args.id);
       return page ? this.pick(token, live, page, signal) : denied();
@@ -246,7 +293,12 @@ export class CardSession {
       return denied();
     const selected = action === "send_one" ? pending.filter((s) => s.id === edits[0]?.id) : pending;
     if (edits.length !== selected.length) return denied();
-    const step: CardStep = { decided, edits: new Map(), lastSubmission: card.lastSubmission };
+    const step: CardStep = {
+      decided,
+      edits: new Map(),
+      lastSubmission: card.lastSubmission,
+      privateRecipients: card.privateRecipients,
+    };
     try {
       selected.forEach((s, i) => step.edits.set(s.id, parseEdit(s, edits[i], card.picks)));
     } catch {

@@ -1,3 +1,5 @@
+export const reviewTiming = { lifetime: 5 * 60000, gracePeriod: 10 * 60000, recoveryWindow: 24 * 60 * 60000 };
+
 // Used by both the signed worker and the mailbox-free desktop probe.
 // Never interpolate mail content into this document. All mail is rendered as text.
 export function reviewHtml(mode: "mail" | "probe"): string {
@@ -11,6 +13,7 @@ export function reviewHtml(mode: "mail" | "probe"): string {
 <main id="main"></main><div id="status" role="status">正在加载审阅内容…</div>
 <script>
 const tools = ${JSON.stringify(tools)};
+const {lifetime,gracePeriod,recoveryWindow} = ${JSON.stringify(reviewTiming)};
 ${script}
 </script></html>`;
 }
@@ -46,6 +49,12 @@ button.compact{padding:4px 6px;font-size:13px}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .pill,.diff{display:inline-block;font-size:12px;font-weight:550;padding:3px 10px;border-radius:20px;background:var(--mint);color:var(--accent)}
 .diff,.warning{background:var(--sand);color:var(--amber)}
+.notice{background:var(--sand);color:var(--amber);border-radius:10px;padding:14px 16px}
+.notice h2{margin-bottom:4px}.notice p{font-size:13px}
+.receipts{max-height:280px;overflow:auto}
+.receipt{display:flex;justify-content:space-between;flex-wrap:wrap;align-items:baseline;gap:4px 16px;padding:10px 0;border-bottom:1px solid var(--line);font-size:13px}
+.receipt strong{font-weight:550;flex:1;min-width:min(100%,170px)}
+.receipt span{color:var(--accent)}.receipt .attention{color:var(--amber)}
 .warning{font-size:13px;border-radius:8px;padding:9px 12px;margin:9px 0}
 .field{display:grid;grid-template-columns:58px minmax(0,1fr);align-items:baseline;margin:11px 0;gap:8px}
 .label{font-size:13px;color:var(--muted)}
@@ -102,9 +111,17 @@ let loaded = false,
   initialized = false,
   serial = 1;
 const callbacks = new Map();
-function call(name, args, callback) {
+function call(name, args, callback, timeout) {
   const id = ++serial;
-  callbacks.set(id, callback);
+  if (timeout) {
+    const timer = setTimeout(() => {
+      if (callbacks.delete(id)) callback(undefined);
+    }, timeout);
+    callbacks.set(id, (result) => {
+      clearTimeout(timer);
+      callback(result);
+    });
+  } else callbacks.set(id, callback);
   post("tools/call", { name, arguments: args }, id);
 }
 function render(r) {
@@ -115,7 +132,7 @@ function render(r) {
   }
   loaded = true;
   statusLine.textContent = "";
-  const pages = r.pages,
+  let pages = r.pages,
     multiple = pages.length > 1;
   const remaining = () => pages.filter((p) => !p.done);
   let page = multiple ? null : pages[0],
@@ -126,7 +143,8 @@ function render(r) {
     common = null,
     byDiff = true;
   let receipt = "",
-    expired = false,
+    previousId = "",
+    phase = "",
     countdown;
   const address = (p) => p.to.join("，") || "无";
   const fileKey = (p) => JSON.stringify(p.files.map((f) => [f.name, f.size, f.group]));
@@ -242,7 +260,8 @@ function render(r) {
     return e.isTrusted && navigator.userActivation?.isActive && !busy && !finished;
   }
   function pick(e, p, old) {
-    if (!trusted(e) || Date.now() >= r.expires) return;
+    if (!trusted(e)) return;
+    if (Date.now() >= r.expires) return draw();
     busy = true;
     lock();
     statusLine.textContent = "请在系统窗口选择文件…";
@@ -380,40 +399,80 @@ function render(r) {
     );
   }
   function submitButton(root, label, fn) {
-    if (expired) button(root, "重新核验", (e) => decide(e, "renew"), "secondary");
-    else button(root, (tools.status ? "" : "模拟") + label, fn, "primary");
+    button(root, (tools.status ? "" : "模拟") + label, fn, "primary");
+  }
+  function currentPhase() {
+    const elapsed = Date.now() - r.expires;
+    if (elapsed < 0) return "active";
+    if (elapsed < gracePeriod) return "expired";
+    if (elapsed < recoveryWindow - lifetime) return "ended";
+    return "unavailable";
+  }
+  function timeLeft(until) {
+    const seconds = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+    return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
   }
   function tick() {
     if (busy || finished) return;
-    const seconds = Math.max(0, Math.ceil((r.expires - Date.now()) / 1000));
-    if (!seconds && !expired) {
-      draw();
-      return;
-    }
-    if (!seconds && Date.now() >= r.expires + 600000) {
-      finished = true;
-      r.token = null;
-      clearInterval(clock);
-      lock();
-      statusLine.textContent = "审阅已结束，请先核对原回执。";
-      return;
-    }
-    countdown.textContent = seconds
-      ? "有效期 " + Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0")
-      : "已过期，重新核验后才能发送";
-    countdown.className = seconds > 60 ? "muted" : "diff";
+    if (phase !== currentPhase()) return draw();
+    if (phase === "active") {
+      countdown.textContent = "有效期 " + timeLeft(r.expires);
+      countdown.className = r.expires - Date.now() > 60000 ? "muted" : "diff";
+    } else if (phase === "expired") countdown.textContent = "还可恢复 " + timeLeft(r.expires + gracePeriod);
+  }
+  function notice(title, description) {
+    const panel = add("div", "", main, "notice");
+    panel.setAttribute("role", "alert");
+    add("h2", title, panel);
+    add("p", description, panel);
+  }
+  function unavailable() {
+    finished = true;
+    clearInterval(clock);
+    r.token = null;
+    main.replaceChildren();
+    notice("此卡片已失效", "无法恢复这次审阅。请在对话中核对回执，只为确认未提交的邮件重新生成卡片。");
+    add("p", "审阅编号 " + r.id, main, "meta");
+    statusLine.textContent = "";
+    if (tools.status)
+      button(main, "查看回执", () =>
+        call(tools.status, { review_id: r.id }, (result) => {
+          statusLine.textContent = display(result);
+        }),
+      );
+  }
+  function timeoutView(list) {
+    const ended = phase === "ended";
+    notice(
+      ended ? "审阅已失效" : "审阅已过期",
+      ended
+        ? "原审阅已结束。只会重新生成未提交的邮件，不会自动发送。"
+        : "发送已暂停。恢复后可继续编辑，点击发送才会投递。",
+    );
+    if (ended) add("small", "仅限原会话，最多保留 24 小时。");
+    const info = add("details");
+    add("summary", "查看这 " + list.length + " 封邮件", info);
+    add("pre", list.map((p) => address(p) + "　" + (p.subject || "（无主题）")).join("\n"), info);
+    const bar = add("footer");
+    button(bar, ended ? "放弃恢复" : "取消", (e) => decide(e, "cancel"), "quiet");
+    button(bar, ended ? "重新生成卡片" : "恢复审阅", (e) => decide(e, "renew"), "primary");
   }
   function draw() {
     main.replaceChildren();
-    expired = Date.now() >= r.expires;
+    phase = currentPhase();
+    if (phase === "unavailable") return unavailable();
     const list = remaining();
     if (!tools.status) add("p", "模拟审阅 · 不会发送真实邮件", main, "warning");
-    if (common) editCommon();
+    if (phase !== "active") {
+      statusLine.textContent = "";
+      timeoutView(list);
+    } else if (common) editCommon();
     else if (page) detail(page, list);
     else overview(list);
     const meta = add("div", "", main, "between meta");
     add("span", "MailAster　·　审阅编号 " + r.id, meta);
     countdown = add("span", "", meta);
+    if (previousId) add("small", "上次审阅 " + previousId);
     if (receipt) {
       const history = add("details");
       add("summary", "查看逐封回执", history);
@@ -424,24 +483,69 @@ function render(r) {
   function lock() {
     main.querySelectorAll("button,input,textarea").forEach((b) => (b.disabled = true));
   }
+  // Keep the complete protocol report in the disclosure, including IDs and
+  // recipient positions. Only condense known rows, never hide unfamiliar errors.
+  function parseReport(raw) {
+    const rows = [],
+      notes = [];
+    for (const line of raw.split("\n")) {
+      if (!line || line === "实际收到需另行核实。" || line === "审阅编号 " + r.id) continue;
+      const match = /^(\d+)\. ([0-9a-f]{8}) (.+)$/.exec(line);
+      if (!match || pages[Number(match[1]) - 1]?.id !== match[2]) {
+        notes.push(line);
+        continue;
+      }
+      const i = Number(match[1]) - 1;
+      const detail =
+        /^SMTP (accepted|partial|rejected|unknown|cancelled|not-submitted) · 接受 (\d+) · 拒绝 (\d+)(.*?) · 归档 (done|pending|not-applicable) · 草稿清理 (done|pending|not-applicable)$/.exec(
+          match[3],
+        );
+      let label = match[3],
+        ok = false;
+      if (detail) {
+        const [, state, accepted, rejected, positions, archive, cleanup] = detail;
+        label = {
+          accepted: "已发送",
+          partial: "接受 " + accepted + " · 拒收 " + rejected,
+          rejected: "全部拒收",
+          unknown: "回执未知，请勿重发",
+          cancelled: "已取消",
+          "not-submitted": "未提交",
+        }[state];
+        if (state === "partial") label += positions;
+        if (archive === "pending") label += " · 归档待核对";
+        if (cleanup === "pending") label += " · 草稿待清理";
+        ok = label === "已发送";
+      }
+      rows.push({ i, label, ok });
+    }
+    return { rows, notes };
+  }
   function display(result) {
     const raw = receiptText(result);
-    const count = (raw.match(/SMTP (accepted|partial|rejected|unknown)/g) || []).length;
-    const prefix = multiple && count ? "已提交 " + count + " / " + pages.length + " 封\n" : "";
-    return (
-      prefix +
-      raw
-        .replace(/SMTP accepted/g, "服务器已接受")
-        .replace(/SMTP partial/g, "部分收件人被拒")
-        .replace(/SMTP rejected/g, "服务器拒绝")
-        .replace(/SMTP unknown/g, "回执未知，请勿重发")
-        .replace(/SMTP cancelled/g, "已取消")
-        .replace(/SMTP not-submitted/g, "未提交")
-        .replace(/not-applicable/g, "无需处理")
-        .replace(/pending/g, "待核对")
-        .replace(/done/g, "完成")
-        .replace(/^(\d+)\. /gm, (label, n) => (pages[n - 1] ? label + address(pages[n - 1]) + "　" : label))
-    );
+    const { rows, notes } = parseReport(raw);
+    if (!rows.length) return raw;
+    return notes.concat(rows.map((row) => row.i + 1 + ". " + address(pages[row.i]) + "　" + row.label)).join("\n");
+  }
+  function finalReceipt(result) {
+    const raw = receiptText(result);
+    const { rows, notes } = parseReport(raw);
+    if (!rows.length) {
+      statusLine.textContent = raw;
+      return;
+    }
+    statusLine.textContent = "";
+    for (const note of notes) add("p", note, main, "warning");
+    const panel = add("div", "", main, "receipts");
+    for (const row of rows) {
+      const el = add("div", "", panel, "receipt");
+      add("strong", address(pages[row.i]), el);
+      add("span", row.label, el, row.ok ? "" : "attention");
+    }
+    const details = add("details");
+    add("summary", "完整回执", details);
+    if (previousId) add("small", "上次审阅 " + previousId, details);
+    add("pre", raw, details);
   }
   function receiptText(result) {
     return (
@@ -451,7 +555,7 @@ function render(r) {
   function decide(e, action, selected = []) {
     if (!trusted(e) || !r.token) return;
     const sending = action === "dispatch" || action === "send_one";
-    if (sending && r.expires <= Date.now()) {
+    if ((sending && currentPhase() !== "active") || (action === "renew" && currentPhase() !== phase)) {
       draw();
       return;
     }
@@ -474,7 +578,9 @@ function render(r) {
       ? "正在提交 " + selected.length + " 封…"
       : action === "cancel"
         ? "正在取消…"
-        : "正在核验…";
+        : phase === "ended"
+          ? "正在重新生成卡片…"
+          : "正在恢复审阅…";
     if (sending && selected.length > 1 && tools.status) {
       const epoch = serial;
       const update = (result) => {
@@ -493,40 +599,60 @@ function render(r) {
       );
       poll = setInterval(() => call(tools.status, { review_id: r.id }, update), 4000);
     }
-    call(tools.action, args, (result) => {
-      busy = false;
-      clearInterval(poll);
-      progressEpoch = -1;
-      const resumeUntil = result?.structuredContent?.resumeUntil;
-      const next =
-        result?._meta?.next ??
-        (action === "send_one" && Number.isFinite(resumeUntil)
-          ? { token: selected[0].continuation, expires: resumeUntil }
-          : undefined);
-      if (next?.token && !result.isError) {
-        r.token = next.token;
-        r.expires = next.expires;
-        if (sending) {
-          const i = pages.indexOf(page);
-          selected.forEach((p) => (p.done = true));
-          receipt = display(result);
-          page = pages.slice(i + 1).find((p) => !p.done) || remaining()[0];
-          statusLine.textContent =
-            receipt.split("\n").find((line) => line.startsWith(i + 1 + ". ")) || receiptText(result);
-        } else statusLine.textContent = receiptText(result);
-        draw();
-        return;
-      }
-      finished = true;
-      clearInterval(clock);
-      main.replaceChildren();
-      heading(action === "cancel" ? "审阅结束" : "投递结果", "审阅编号 " + r.id);
-      statusLine.textContent = display(result);
-    });
+    call(
+      tools.action,
+      args,
+      (result) => {
+        busy = false;
+        clearInterval(poll);
+        progressEpoch = -1;
+        const resumeUntil = result?.structuredContent?.resumeUntil;
+        const fallback =
+          action === "renew" ? r.renewals?.shift() : action === "send_one" ? selected[0].continuation : null;
+        const next =
+          result?._meta?.next ?? (Number.isFinite(resumeUntil) ? { token: fallback, expires: resumeUntil } : undefined);
+        if (action === "renew" && (!next?.token || result?.isError)) return unavailable();
+        if (next?.token && !result.isError) {
+          const ids = result.structuredContent?.replacementIds ?? next.replacementIds;
+          if (action === "renew" && ids) {
+            const list = remaining();
+            if (!Array.isArray(ids) || ids.length !== list.length || !ids.every((id) => /^[0-9a-f]{8}$/.test(id)))
+              return unavailable();
+            previousId = r.id;
+            r.id = ids[0];
+            pages = list;
+            pages.forEach((p, i) => {
+              p.id = ids[i];
+              p.seen = false;
+            });
+            multiple = pages.length > 1;
+            if (!multiple) page = pages[0];
+          }
+          r.token = next.token;
+          r.expires = next.expires;
+          if (sending) {
+            const i = pages.indexOf(page);
+            selected.forEach((p) => (p.done = true));
+            receipt = display(result);
+            page = pages.slice(i + 1).find((p) => !p.done) || remaining()[0];
+            statusLine.textContent =
+              receipt.split("\n").find((line) => line.startsWith(i + 1 + ". ")) || receiptText(result);
+          } else statusLine.textContent = receiptText(result);
+          draw();
+          return;
+        }
+        finished = true;
+        clearInterval(clock);
+        main.replaceChildren();
+        heading(action === "cancel" ? "审阅结束" : "投递结果", "审阅编号 " + r.id);
+        finalReceipt(result);
+      },
+      action === "renew" ? 15000 : undefined,
+    );
   }
   let progressEpoch = -1;
-  draw();
   clock = setInterval(tick, 1000);
+  draw();
 }
 addEventListener("message", (e) => {
   if (e.source !== parent) return;
@@ -537,7 +663,7 @@ addEventListener("message", (e) => {
   }
   if (m.id === 1 && m.error) statusLine.textContent = "当前宿主未能打开审阅，本次未提交。";
   if (m.method === "ui/notifications/tool-result") render(m.params?._meta?.review);
-  const callback = callbacks.get(m.id);
+  const callback = !m.method && callbacks.get(m.id);
   if (callback) {
     callbacks.delete(m.id);
     callback(m.result);
@@ -551,7 +677,7 @@ function readWidgetMetadata(metadata) {
 window.addEventListener("openai:set_globals", (e) => readWidgetMetadata(e.detail?.globals?.toolResponseMetadata));
 post(
   "ui/initialize",
-  { protocolVersion: "2026-01-26", appInfo: { name: "mailaster-review", version: "2.0.0" }, appCapabilities: {} },
+  { protocolVersion: "2026-01-26", appInfo: { name: "mailaster-review", version: "3.0.0" }, appCapabilities: {} },
   1,
 );
 setTimeout(() => {

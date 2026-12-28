@@ -404,3 +404,108 @@ it.each(["qq", "163", "fudan"])("edits only one of two originally identical copi
   expect(raw[1]).toContain("Friday only");
   cards.close();
 });
+
+it("cancels after 15 minutes, rebuilds only untouched envelopes, and still requires a fresh click", async () => {
+  vi.useFakeTimers();
+  const cards = new CardSession(() => true, 0);
+  const r = ((await session().call("send_email", separate, cards)) as any)._meta.review;
+  const [a, b, c] = pageEdits(r);
+  const single = (await cards.resolve({ action: "send_one", token: r.token, edits: [b] }, signal)) as any;
+  const stale = single._meta.next.token;
+  vi.advanceTimersByTime(18 * 60000);
+  expect(report(r.id).match(/SMTP cancelled/g)).toHaveLength(2);
+  expect((await cards.resolve({ action: "dispatch", token: stale, edits: [a, c] }, signal)).isError).toBe(true);
+  const request = { action: "renew", token: stale };
+  const fresh = (await cards.resolve(request, signal)) as any;
+  expect(fresh.replacementIds).toHaveLength(2);
+  expect(fresh.replacementIds.some((id: string) => r.pages.some((p: any) => p.id === id))).toBe(false);
+  expect(fresh._meta.next.token).toBe(r.renewals[0]);
+  expect(fresh.resumeUntil).toBe(Date.now() + 300000);
+  expect((await cards.resolve(request, signal)).isError).toBe(true);
+  expect(submit).toHaveBeenCalledTimes(1);
+  const edits = [a, c].map((p, i) => ({ ...p, id: fresh.replacementIds[i] }));
+  const send = { action: "dispatch", token: fresh._meta.next.token, edits };
+  expect((await cards.resolve({ ...send, edits: [a, c] }, signal)).isError).toBe(true);
+  await cards.resolve(send, signal);
+  expect(submit.mock.calls.map(([w]) => w.envelope.to)).toEqual([[to[1]], [to[0]], [to[2]]]);
+  expect(report(r.id).match(/SMTP cancelled/g)).toHaveLength(2);
+  expect(report(fresh.replacementIds[0]).match(/SMTP accepted/g)).toHaveLength(2);
+  cards.close();
+});
+
+it.each(["closed", "cancelled", "stopped", "tampered", "account", "day", "aborted", "receipt"])(
+  "does not recreate on %s",
+  async (reason) => {
+    vi.useFakeTimers();
+    const cards = new CardSession(() => true, 0),
+      ac = new AbortController();
+    const r = ((await session().call("send_email", separate, cards, ac.signal)) as any)._meta.review;
+    if (reason === "cancelled") await cards.resolve({ action: "cancel", token: r.token }, signal);
+    if (reason === "tampered") writeFileSync(join(root, "pending", r.id + ".json"), "{}");
+    vi.advanceTimersByTime(900000);
+    if (reason === "stopped") cards.reviews.stop(r.id);
+    if (reason === "closed") cards.close();
+    if (reason === "account") save("qq");
+    if (reason === "day") vi.advanceTimersByTime(86400000);
+    if (reason === "aborted") ac.abort();
+    if (reason === "receipt") writeFileSync(join(root, "submissions", r.id, "status.json"), '{"status":"unknown"}');
+    expect((await cards.resolve({ action: "renew", token: r.token }, signal)).isError).toBe(true);
+    expect(submit).not.toHaveBeenCalled();
+    cards.close();
+  },
+);
+
+it("keeps picked files page-scoped through recreation and cannot revive a discarded review", async () => {
+  vi.useFakeTimers();
+  const file = resolve(root, "picked.txt");
+  writeFileSync(file, "hello");
+  const cfg = resolve(root, "data");
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(cfg);
+  vi.stubEnv("MAILASTER_CONFIG_DIR", cfg);
+  vi.stubEnv("MAILASTER_LOG_DIR", cfg);
+  writeFileSync(join(cfg, "accounts.json"), readFileSync(join(root, "accounts.json")));
+  const cards = new CardSession(
+    () => true,
+    0,
+    async () => file,
+  );
+  const result = (await session().call("send_email", separate, cards)) as any;
+  const r = result._meta.review;
+  const selection = (await cards.resolve({ token: r.token, action: "pick", id: r.pages[1].id }, signal)) as any;
+  const files = [selection._meta.file.ref];
+  expect(JSON.stringify([result.content, result.structuredContent])).not.toContain(r.renewals[0]);
+  vi.advanceTimersByTime(900000);
+  const renew = { token: r.token, action: "renew" };
+  const [renewed, duplicate] = (await Promise.all([
+    cards.resolve(renew, signal),
+    cards.resolve(renew, signal),
+  ])) as any[];
+  expect(duplicate.isError).toBe(true);
+  const token = renewed._meta.next.token;
+  const edits = pageEdits(r).map((e, i) => ({ ...e, id: renewed.replacementIds[i] }));
+  const click = (i: number) => cards.resolve({ token, action: "send_one", edits: [{ ...edits[i], files }] }, signal);
+  expect((await click(0)).isError).toBe(true);
+  expect(submit).not.toHaveBeenCalled();
+  const sent = (await click(1)) as any;
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(submit.mock.calls[0][0].raw.toString()).toContain("picked.txt");
+  vi.advanceTimersByTime(900000);
+  const late = sent._meta.next.token;
+  await cards.resolve({ token: late, action: "cancel" }, signal);
+  expect((await cards.resolve({ token: late, action: "renew" }, signal)).isError).toBe(true);
+  cards.close();
+});
+it("preserves privacy checks for every original address even after removing a completed page", async () => {
+  vi.useFakeTimers();
+  const cards = new CardSession(() => true, 0);
+  const r = ((await session().call("send_email", separate, cards)) as any)._meta.review;
+  const [a, b, c] = pageEdits(r);
+  const sent = (await cards.resolve({ token: r.token, action: "send_one", edits: [a] }, signal)) as any;
+  vi.advanceTimersByTime(900000);
+  const fresh = (await cards.resolve({ token: sent._meta.next.token, action: "renew" }, signal)) as any;
+  const edits = [b, c].map((e, i) => ({ ...e, id: fresh.replacementIds[i], body: to[0] }));
+  await cards.resolve({ token: fresh._meta.next.token, action: "dispatch", edits }, signal);
+  expect(submit).toHaveBeenCalledTimes(1);
+  cards.close();
+});

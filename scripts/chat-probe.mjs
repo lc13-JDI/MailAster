@@ -1,5 +1,5 @@
 // Synthetic stdio fixture. No account, mail, network or delivery code.
-import { reviewHtml } from "../dist/review-ui.js";
+import { reviewHtml, reviewTiming } from "../dist/review-ui.js";
 import { validateChoice } from "./probe-choice.mjs";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
@@ -49,8 +49,8 @@ const tokens = new Map();
 function issue(remaining) {
   const token = randomUUID();
   tokens.set(token, remaining);
-  setTimeout(() => tokens.delete(token), 900000).unref();
-  return { token, expires: Date.now() + 300000 };
+  setTimeout(() => tokens.delete(token), reviewTiming.recoveryWindow).unref();
+  return { token, expires: Date.now() + reviewTiming.lifetime };
 }
 const send = (data) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...data }) + "\n");
 const message = (text, meta = {}) => ({

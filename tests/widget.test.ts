@@ -19,6 +19,7 @@ const item = {
 } as unknown as PendingSend;
 let root: string;
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   if (root) rmSync(root, { recursive: true, force: true });
 });
@@ -45,7 +46,7 @@ it("keeps the review capability out of visible content and consumes it once", as
 });
 
 // Exercise the actual inline JavaScript without any real mail or simulated decisions.
-function startProbe(observe = false) {
+function startProbe(observe = false, mode: "probe" | "mail" = "probe") {
   const listeners = new Map<string, (event: any) => void>();
   const posts: any[] = [];
   const elements: any[] = [];
@@ -77,7 +78,8 @@ function startProbe(observe = false) {
   const window = { addEventListener: (name: string, cb: (event: any) => void) => listeners.set(name, cb) };
   const timers: Array<() => void> = [];
   let resize = () => {};
-  runInNewContext(reviewHtml("probe").split("<script>")[1].split("</script>")[0], {
+  const ticks: Array<() => void> = [];
+  runInNewContext(reviewHtml(mode).split("<script>")[1].split("</script>")[0], {
     window,
     parent,
     navigator: { userActivation: { isActive: true } },
@@ -91,7 +93,10 @@ function startProbe(observe = false) {
           observe() {}
         }
       : undefined,
-    setInterval() {},
+    Date,
+    setInterval(cb: () => void) {
+      ticks.push(cb);
+    },
     clearInterval() {},
     setTimeout(cb: () => void) {
       timers.push(cb);
@@ -100,6 +105,7 @@ function startProbe(observe = false) {
   });
   return {
     posts,
+    tick: () => ticks[0](),
     status,
     timers,
     elements,
@@ -203,4 +209,137 @@ it("pages through drafts and handles a structured-only single receipt before sen
   expect(rest.token).toBe("after-beta");
   expect(rest.edits.map((p: any) => p.id)).toEqual(["alpha", "gamma"]);
   expect(rest.edits.map((p: any) => p.files)).toEqual([[0], [0]]);
+});
+
+function startMail(age = 0) {
+  vi.useFakeTimers();
+  const view = startProbe(false, "mail");
+  const pages = ["01234567", "abcdef01", "12345678"].map((id, i) => ({
+    ...item,
+    id,
+    subject: "notice " + i,
+    to: [i + "@example.com"],
+    files: [],
+    continuation: "after-" + id,
+  }));
+  const review = {
+    ...item,
+    pages,
+    token: "once",
+    renewals: ["next", "later"],
+    expires: Date.now() + 300000 - age,
+    individual: true,
+  };
+  const emit = (data: any) => view.emit("message", { data });
+  emit({ method: "ui/notifications/tool-result", params: { _meta: { review } } });
+  const find = (label: string) => view.elements.find((el) => el.textContent === label);
+  const click = (label: string, trusted = true) => find(label).onclick({ isTrusted: trusted });
+  const calls = () => view.posts.filter((p) => p.method === "tools/call");
+  const reply = (structuredContent: object = {}) => emit({ id: calls().at(-1).id, result: { structuredContent } });
+  return { ...view, find, click, calls, reply };
+}
+it("takes over the whole expired view, keeps edits and only restores on a real click", () => {
+  const v = startMail();
+  v.click("逐封审阅 ›");
+  const input = v.elements.find((el) => el.tag === "input");
+  input.value = "保留修改";
+  input.oninput();
+  vi.advanceTimersByTime(300000);
+  v.tick();
+  expect(v.find("审阅已过期")).toBeDefined();
+  expect(v.find("发送本封")).toBeUndefined();
+  v.click("恢复审阅", false);
+  expect(v.calls()).toHaveLength(0);
+  v.click("恢复审阅");
+  expect(v.calls()[0].params.arguments).toEqual({ action: "renew", token: "once" });
+  v.reply({ receipt: "恢复成功", resumeUntil: Date.now() + 300000 });
+  expect(v.elements.find((el) => el.tag === "input").value).toBe("保留修改");
+  expect(v.calls()).toHaveLength(1);
+  v.click("发送本封");
+  expect(v.calls()[1].params.arguments.token).toBe("next");
+});
+it("replaces stale IDs in a structured-only bridge and drops the already submitted page", () => {
+  const v = startMail();
+  v.click("逐封审阅 ›");
+  v.click("下一封 ›");
+  v.click("发送本封");
+  v.reply({
+    resumeUntil: Date.now() + 300000,
+    receipt: "2. abcdef01 SMTP accepted · 接受 1 · 拒绝 0 · 归档 done · 草稿清理 not-applicable",
+  });
+  expect(v.status.textContent).toBe("2. 1@example.com　已发送");
+  vi.advanceTimersByTime(1080000);
+  v.tick();
+  expect(v.find("审阅已失效")).toBeDefined();
+  expect(v.find("重新生成卡片").disabled).toBe(false);
+  v.click("重新生成卡片");
+  const ids = ["00000011", "00000012"];
+  v.reply({ resumeUntil: Date.now() + 300000, replacementIds: ids, receipt: "已重新生成" });
+  expect(v.calls()).toHaveLength(2);
+  v.click("返回总览 (2 封)");
+  v.click("确认并发送全部 2 封");
+  const args = v.calls()[2].params.arguments;
+  expect(args.edits.map((x: any) => x.id)).toEqual(ids);
+  expect(args.token).toBe("next");
+});
+it("offers a useful exit for a stale session, without an active send or a silent retry", () => {
+  const v = startMail(1200000);
+  expect(v.find("3 封待发")).toBeUndefined();
+  v.click("重新生成卡片");
+  v.reply();
+  expect(v.find("此卡片已失效")).toBeDefined();
+  expect(v.find("重新生成卡片")).toBeUndefined();
+  v.click("查看回执");
+  expect(v.calls().map((x) => x.params.name)).toEqual(["review_interaction", "delivery_status"]);
+});
+it("never offers a stale restoration after a day", () => {
+  const v = startMail(86400000);
+  expect(v.find("此卡片已失效")).toBeDefined();
+  expect(v.find("重新生成卡片")).toBeUndefined();
+  expect(v.calls()).toHaveLength(0);
+});
+it("shows compact per-recipient results and keeps complete evidence behind a disclosure", () => {
+  const v = startMail();
+  v.click("确认并发送全部 3 封");
+  const receipt = [
+    "审阅编号 01234567",
+    "1. 01234567 SMTP accepted · 接受 1 · 拒绝 0 · 归档 done · 草稿清理 not-applicable",
+    "2. abcdef01 SMTP accepted · 接受 1 · 拒绝 0 · 归档 pending · 草稿清理 pending",
+    "3. 12345678 SMTP unknown · 接受 0 · 拒绝 0 · 归档 not-applicable · 草稿清理 not-applicable",
+    "实际收到需另行核实。",
+  ].join("\n");
+  v.reply({ receipt });
+  for (const label of ["已发送", "已发送 · 归档待核对 · 草稿待清理", "回执未知，请勿重发", "完整回执"])
+    expect(v.find(label), label).toBeDefined();
+  expect(v.status.textContent).toBe("");
+  expect(v.find(receipt).tag).toBe("pre");
+});
+it("keeps rejection positions, stop warnings and the distinction between rejected and cancelled", () => {
+  const v = startMail();
+  v.click("确认并发送全部 3 封");
+  v.reply({
+    receipt: [
+      "后续投递已停止，勿自动重发。",
+      "1. 01234567 SMTP partial · 接受 2 · 拒绝 1 · 拒绝序号 2（按 To、Cc、Bcc 排序） · 归档 done · 草稿清理 done",
+      "2. abcdef01 SMTP rejected · 接受 0 · 拒绝 1 · 归档 not-applicable · 草稿清理 not-applicable",
+      "3. 12345678 SMTP cancelled · 接受 0 · 拒绝 0 · 归档 not-applicable · 草稿清理 not-applicable",
+    ].join("\n"),
+  });
+  for (const label of [
+    "接受 2 · 拒收 1 · 拒绝序号 2（按 To、Cc、Bcc 排序）",
+    "全部拒收",
+    "已取消",
+    "后续投递已停止，勿自动重发。",
+  ])
+    expect(v.find(label), label).toBeDefined();
+});
+
+it("ends a lost recovery call with a receipt lookup instead of keeping the controls locked", () => {
+  const v = startMail(301000);
+  v.click("恢复审阅");
+  v.timers.at(-1)!();
+  expect(v.find("查看回执")).toBeDefined();
+  v.reply({ resumeUntil: Date.now() + 300000 });
+  expect(v.find("查看回执")).toBeDefined();
+  expect(v.calls()).toHaveLength(1);
 });
